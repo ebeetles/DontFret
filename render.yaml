@@ -1,0 +1,20 @@
+# Render Blueprint for the API. Set DATABASE_URL and ALLOWED_ORIGIN in the dashboard.
+services:
+  - type: web
+    name: dont-fret-api
+    runtime: node
+    plan: free
+    rootDir: .
+    # --include=dev: NODE_ENV=production would otherwise skip TypeScript.
+    buildCommand: npm ci --include=dev && npm run build -w server
+    startCommand: npm run start -w server
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATABASE_URL
+        sync: false
+      - key: ALLOWED_ORIGIN
+        sync: false
