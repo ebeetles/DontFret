@@ -117,3 +117,14 @@ export function invertHomography(H: Mat3): Mat3 {
 export function scaleHomography(H: Mat3, sx: number, sy: number): Mat3 {
   return [H[0] * sx, H[1] * sx, H[2] * sx, H[3] * sy, H[4] * sy, H[5] * sy, H[6], H[7], H[8]];
 }
+
+/** Matrix product A·B (apply B first, then A). */
+export function multiplyMat3(A: Mat3, B: Mat3): Mat3 {
+  const out = new Array<number>(9).fill(0);
+  for (let r = 0; r < 3; r++) {
+    for (let c = 0; c < 3; c++) {
+      out[r * 3 + c] = A[r * 3] * B[c] + A[r * 3 + 1] * B[3 + c] + A[r * 3 + 2] * B[6 + c];
+    }
+  }
+  return out as Mat3;
+}

@@ -9,7 +9,7 @@ const index = buildShapeIndex(COMMON_CHORDS);
 function beatOf(key: string): Beat {
   const notes = parseKey(key)
     .map((fret, i) => ({ string: (i + 1) as StringNum, fret }))
-    .filter((n, i) => key[i] !== 'x');
+    .filter((_n, i) => key[i] !== 'x');
   return { notes };
 }
 

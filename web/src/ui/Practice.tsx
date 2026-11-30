@@ -1,0 +1,722 @@
+// Play mode (SPEC §6.2): tab strip on top, video + overlay below, step / play-along modes,
+// A/B loop, speed, finger lines with arrival detection.
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Finger, Pt } from '../core/types';
+import { fretboardLines, fretX, homographyFromTaps, makeGeometry, neckQuad, type GuitarPreset } from '../core/fretboard';
+import { applyHomography, multiplyMat3, type Mat3 } from '../core/homography';
+import { buildOverlay, type OverlayModel } from '../core/overlayModel';
+import { hasArrived, newArrivalState, toleranceFromFretWidth, type ArrivalState } from '../core/arrival';
+import { selectFrettingHand, fingertips } from '../vision/handSelect';
+import { PointFilter } from '../vision/smoothing';
+import { HandTracker, HandTrackerError } from '../vision/handTracker';
+import { renderSyntheticFretboard, SimulatedHand, SYNTHETIC_CALIBRATION, SYNTH_H, SYNTH_W } from '../vision/synthetic';
+import { loadCalibration, parseCalibration, saveCalibration, type Calibration as Cal } from '../app/calibrationStore';
+import { summaryText, switchTrack, type LoadedSong } from '../app/songLoader';
+import type { LoadedShapes } from '../app/chordShapes';
+import { logSession } from '../api/client';
+import { Calibration, displayMatrix } from './Calibration';
+import { TabStrip, type TabStripHandle } from './TabStrip';
+import { drawGrid, drawOverlay } from './drawOverlay';
+import { ShortcutHelp } from './ShortcutHelp';
+
+export type VideoSource = 'webcam' | 'demo';
+
+type Phase = 'camera-gate' | 'camera-error' | 'loading' | 'calibrate' | 'play';
+type Mode = 'step' | 'play';
+
+const NO_HAND_TIMEOUT_MS = 500;
+const DWELL_MS = 250;
+const MIN_BEAT_MS = 450;
+
+type Props = {
+  song: LoadedSong;
+  source: VideoSource;
+  shapes: LoadedShapes;
+  serverOnline: boolean;
+  onExit: () => void;
+  onSongChange: (s: LoadedSong) => void;
+};
+
+export function Practice({ song, source, shapes, serverOnline, onExit, onSongChange }: Props) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const [calHost, setCalHost] = useState<HTMLDivElement | null>(null);
+  const tabRef = useRef<TabStripHandle>(null);
+
+  const [phase, setPhase] = useState<Phase>(source === 'webcam' ? 'camera-gate' : 'loading');
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [synthetic, setSynthetic] = useState<string | null>(null); // data URL of the simulated view
+  const [notice, setNotice] = useState<string | null>(null);
+  const [videoSize, setVideoSize] = useState({ w: 16, h: 9 });
+  const [stageSize, setStageSize] = useState({ w: 0, h: 0 });
+  const [cal, setCal] = useState<Cal | null>(() => (source === 'webcam' ? loadCalibration() : null));
+  const [preset, setPreset] = useState<GuitarPreset>(cal?.preset ?? 'electric');
+  const [mirror, setMirror] = useState(source === 'webcam' ? (cal?.mirror ?? true) : false);
+  const [mode, setMode] = useState<Mode>('step');
+  const [index, setIndex] = useState(0);
+  const [autoAdvance, setAutoAdvance] = useState(true);
+  const [speed, setSpeed] = useState(100);
+  const [loop, setLoop] = useState<{ a: number; b: number | null } | null>(null);
+  const [showGrid, setShowGrid] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const [tracker, setTracker] = useState<{ status: 'off' | 'loading' | 'ready' | 'error'; message?: string }>({ status: 'off' });
+  const [handVisible, setHandVisible] = useState(false);
+  const [summaryShown, setSummaryShown] = useState(true);
+
+  const beats = song.song.beats;
+  const total = beats.length;
+
+  // ---------- video source ----------
+  const streamRef = useRef<MediaStream | null>(null);
+
+  const startCamera = useCallback(async () => {
+    setCameraError(null);
+    if (!window.isSecureContext) {
+      setCameraError('The camera only works on a secure page (https:// or localhost).');
+      setPhase('camera-error');
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError("This browser can't access a camera.");
+      setPhase('camera-error');
+      return;
+    }
+    setPhase('loading');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
+        audio: false,
+      });
+      streamRef.current = stream;
+      const v = videoRef.current!;
+      v.srcObject = stream;
+      await v.play().catch(() => undefined);
+      setPhase(loadCalibration() ? 'play' : 'calibrate');
+    } catch (e) {
+      const name = (e as DOMException).name;
+      setCameraError(
+        name === 'NotAllowedError' || name === 'SecurityError'
+          ? 'Camera access was blocked. Allow it from the camera icon in the address bar, then try again. Or watch the demo instead.'
+          : name === 'NotFoundError' || name === 'OverconstrainedError'
+            ? 'No camera was found. Plug one in and try again, or watch the demo instead.'
+            : name === 'NotReadableError'
+              ? 'The camera is busy in another app. Close it there and try again.'
+              : "Couldn't start the camera.",
+      );
+      setPhase('camera-error');
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => streamRef.current?.getTracks().forEach((t) => t.stop());
+  }, []);
+
+  // Demo: recorded clip + saved calibration if present, otherwise a simulated fretboard.
+  useEffect(() => {
+    if (source !== 'demo') return;
+    let cancelled = false;
+    (async () => {
+      let clipCal: Cal | null = null;
+      try {
+        const [calRes, clipRes] = await Promise.all([fetch('/demo/calibration.json'), fetch('/demo/demo.mp4', { method: 'HEAD' })]);
+        const isVideo = clipRes.ok && (clipRes.headers.get('content-type') ?? '').startsWith('video/');
+        if (calRes.ok && isVideo) clipCal = parseCalibration(await calRes.json().catch(() => null));
+      } catch {
+        clipCal = null;
+      }
+      if (cancelled) return;
+      if (clipCal) {
+        setCal(clipCal);
+        setPreset(clipCal.preset);
+        setMirror(!!clipCal.mirror);
+        const v = videoRef.current!;
+        v.src = '/demo/demo.mp4';
+        v.loop = true;
+        v.muted = true;
+        await v.play().catch(() => undefined);
+      } else {
+        setSynthetic(renderSyntheticFretboard());
+        setVideoSize({ w: SYNTH_W, h: SYNTH_H });
+        setCal(SYNTHETIC_CALIBRATION);
+        setPreset(SYNTHETIC_CALIBRATION.preset);
+        setNotice('Simulated guitar and hand: the recorded demo clip has not been added yet.');
+      }
+      setPhase('play');
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [source]);
+
+  // Hand tracking for real video (webcam or demo clip).
+  const trackerRef = useRef<HandTracker | null>(null);
+  const usesRealVideo = !synthetic;
+  useEffect(() => {
+    if (!usesRealVideo || phase !== 'play' || trackerRef.current || tracker.status !== 'off') return;
+    setTracker({ status: 'loading' });
+    HandTracker.create().then(
+      (t) => {
+        trackerRef.current = t;
+        setTracker({ status: 'ready' });
+      },
+      (e) => setTracker({ status: 'error', message: e instanceof HandTrackerError ? e.message : String(e) }),
+    );
+  }, [usesRealVideo, phase, tracker.status]);
+  useEffect(() => () => trackerRef.current?.close(), []);
+
+  // ---------- layout ----------
+  // The stage keeps the video's aspect ratio and fits inside the available area.
+  const aspect = videoSize.w / videoSize.h;
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const fit = () => {
+      const cs = getComputedStyle(el);
+      const aw = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      const ah = el.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+      const w = Math.max(0, Math.min(aw, ah * aspect));
+      setStageSize({ w: Math.floor(w), h: Math.floor(w / aspect) });
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [aspect]);
+
+  const onLoadedMetadata = () => {
+    const v = videoRef.current!;
+    if (v.videoWidth) setVideoSize({ w: v.videoWidth, h: v.videoHeight });
+  };
+
+  // ---------- geometry ----------
+  const geometry = useMemo(() => makeGeometry(preset), [preset]);
+  const Hd: Mat3 | null = useMemo(() => {
+    if (!cal || stageSize.w === 0) return null;
+    try {
+      return multiplyMat3(displayMatrix(stageSize.w, stageSize.h, mirror), homographyFromTaps(geometry, cal.taps));
+    } catch {
+      return null;
+    }
+  }, [cal, geometry, stageSize, mirror]);
+
+  // ---------- beat navigation ----------
+  const go = useCallback(
+    (i: number) => {
+      const clamped = Math.max(0, Math.min(total - 1, i));
+      setIndex(clamped);
+      const sb = song.adapted.indexToBeat[clamped];
+      if (sb) tabRef.current?.seekToTick(sb.absolutePlaybackStart);
+    },
+    [song, total],
+  );
+
+  const next = useCallback(() => {
+    setIndex((cur) => {
+      let n = cur + 1;
+      if (loop && loop.b !== null && cur >= loop.b) n = loop.a;
+      if (n >= total) n = loop ? loop.a : total - 1;
+      const sb = song.adapted.indexToBeat[n];
+      if (sb) tabRef.current?.seekToTick(sb.absolutePlaybackStart);
+      return n;
+    });
+  }, [loop, total, song]);
+
+  const prev = useCallback(() => go(index - 1), [go, index]);
+
+  useEffect(() => {
+    setIndex(0);
+    setLoop(null);
+    setSummaryShown(true);
+    const t = setTimeout(() => setSummaryShown(false), 6000);
+    return () => clearTimeout(t);
+  }, [song]);
+
+  const beatStartedAt = useRef(performance.now());
+  useEffect(() => {
+    beatStartedAt.current = performance.now();
+  }, [index]);
+
+  const reached = useRef(0);
+  useEffect(() => {
+    reached.current = Math.max(reached.current, index + 1);
+  }, [index]);
+
+  const onPlayedBeat = useCallback(
+    (beatId: number) => {
+      const i = song.adapted.beatIdToIndex.get(beatId);
+      if (i !== undefined && i >= 0) setIndex(i);
+    },
+    [song],
+  );
+
+  // Loop range → alphaTab playback range.
+  useEffect(() => {
+    if (!loop || loop.b === null) {
+      tabRef.current?.setLoop(null);
+      return;
+    }
+    const a = song.adapted.indexToBeat[loop.a];
+    const b = song.adapted.indexToBeat[loop.b];
+    if (a && b) tabRef.current?.setLoop({ startTick: a.absolutePlaybackStart, endTick: b.absolutePlaybackStart + b.playbackDuration });
+  }, [loop, song]);
+
+  useEffect(() => tabRef.current?.setSpeed(speed), [speed]);
+
+  const toggleMode = useCallback(() => {
+    setMode((m) => {
+      if (m === 'play' && tabRef.current?.isPlaying()) tabRef.current.playPause();
+      return m === 'step' ? 'play' : 'step';
+    });
+  }, []);
+
+  const setLoopPoint = useCallback(
+    (which: 'a' | 'b') => {
+      setLoop((l) => {
+        if (which === 'a') return { a: index, b: l?.b !== null && l?.b !== undefined && l.b >= index ? l.b : null };
+        if (!l) return { a: 0, b: index };
+        return index >= l.a ? { a: l.a, b: index } : { a: index, b: l.a };
+      });
+    },
+    [index],
+  );
+
+  const recalibrate = useCallback(() => {
+    // Works on the demo guitar too (not persisted there), so calibration can be tried without a webcam.
+    if (phase !== 'play') return;
+    setPhase('calibrate');
+  }, [phase]);
+
+  // ---------- keyboard ----------
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === '?') return setHelpOpen((h) => !h);
+      if (e.key === 'Escape') return setHelpOpen(false);
+      if (phase === 'calibrate') return;
+      switch (e.key) {
+        case ' ':
+          e.preventDefault();
+          if (mode === 'step') next();
+          else tabRef.current?.playPause();
+          break;
+        case 'ArrowRight':
+          e.preventDefault();
+          next();
+          break;
+        case 'ArrowLeft':
+        case 'Backspace':
+          e.preventDefault();
+          prev();
+          break;
+        case 'c':
+        case 'C':
+          recalibrate();
+          break;
+        case 'm':
+        case 'M':
+          setMirror((m) => !m);
+          break;
+        case 'g':
+        case 'G':
+          setShowGrid((g) => !g);
+          break;
+        case 'p':
+        case 'P':
+          toggleMode();
+          break;
+        case 'a':
+        case 'A':
+          setAutoAdvance((a) => !a);
+          break;
+        case '[':
+          setLoopPoint('a');
+          break;
+        case ']':
+          setLoopPoint('b');
+          break;
+        case '\\':
+          setLoop(null);
+          break;
+        case 'Home':
+          go(0);
+          break;
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mode, next, prev, recalibrate, toggleMode, setLoopPoint, go, phase]);
+
+  // ---------- practice session logging ----------
+  const sessionStart = useRef(new Date());
+  const live = useRef({ speed, total, serverOnline });
+  live.current = { speed, total, serverOnline };
+  useEffect(() => {
+    sessionStart.current = new Date();
+    reached.current = 0;
+    return () => {
+      const durationS = Math.round((Date.now() - sessionStart.current.getTime()) / 1000);
+      const l = live.current;
+      if (durationS < 15 || !l.serverOnline) return;
+      logSession({
+        songId: song.id,
+        startedAt: sessionStart.current.toISOString(),
+        durationS,
+        beatsCompleted: Math.min(reached.current, l.total),
+        beatsTotal: l.total,
+        tempoPct: l.speed,
+      }).catch(() => undefined);
+    };
+  }, [song.id]);
+
+  // ---------- render loop ----------
+  const frame = useRef({
+    phase,
+    Hd,
+    geometry,
+    index,
+    mode,
+    autoAdvance,
+    showGrid,
+    stageSize,
+    mirror,
+    synthetic: !!synthetic,
+    playing,
+    speed,
+    next,
+  });
+  frame.current = { phase, Hd, geometry, index, mode, autoAdvance, showGrid, stageSize, mirror, synthetic: !!synthetic, playing, speed, next };
+
+  useEffect(() => {
+    const canvas = canvasRef.current!;
+    const ctx = canvas.getContext('2d')!;
+    const filters = new Map<Finger, PointFilter>([1, 2, 3, 4].map((f) => [f as Finger, new PointFilter()]));
+    const sim = new SimulatedHand();
+    let arrival = new Map<Finger, ArrivalState>();
+    let arrivalBeat = -1;
+    let lastHandAt = -Infinity;
+    let tips = new Map<Finger, Pt>();
+    let lastVideoTime = -1;
+    let lastFrameAt = performance.now();
+    let handShown = false;
+    let raf = 0;
+
+    const loopFn = () => {
+      raf = requestAnimationFrame(loopFn);
+      const f = frame.current;
+      const now = performance.now();
+      const dt = now - lastFrameAt;
+      lastFrameAt = now;
+      const dpr = window.devicePixelRatio || 1;
+      const { w, h } = f.stageSize;
+      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      if (f.phase !== 'play' || !f.Hd) return;
+
+      const songBeats = song.song.beats;
+      // In play-along the lines lead to the NEXT beat and brighten as it approaches.
+      const targetIdx = f.mode === 'play' ? Math.min(f.index + 1, songBeats.length - 1) : f.index;
+      const shownIdx = f.index;
+      const model: OverlayModel = buildOverlay(songBeats[shownIdx], f.geometry, f.Hd, {
+        nextBeats: songBeats.slice(shownIdx + 1, shownIdx + 3),
+        viewport: { width: w, height: h },
+      });
+      const targetModel = targetIdx === shownIdx ? model : buildOverlay(songBeats[targetIdx], f.geometry, f.Hd, { viewport: { width: w, height: h } });
+
+      // ---- fingertips ----
+      const video = videoRef.current;
+      const t = trackerRef.current;
+      if (f.synthetic) {
+        if (targetModel.targets.size) {
+          const pts = [...targetModel.targets.values()];
+          const c = { x: pts.reduce((a, p) => a + p.x, 0) / pts.length, y: pts.reduce((a, p) => a + p.y, 0) / pts.length };
+          sim.setRest(c, targetModel.dotRadius * 2.2);
+        } else if (model.dots.length === 0) {
+          sim.setRest(applyHomography(f.Hd, { x: fretX(2), y: 0 }), targetModel.dotRadius * 2.2);
+        }
+        tips = sim.update(targetModel.targets, now, dt);
+        lastHandAt = now;
+      } else if (t && video && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
+        lastVideoTime = video.currentTime;
+        const hands = t.detect(video, now).map((hand) =>
+          hand.map((p) => ({ x: (f.mirror ? 1 - p.x : p.x) * w, y: p.y * h })),
+        );
+        const quad = neckQuad(f.geometry, -0.06, fretX(15), 1.8).map((p) => applyHomography(f.Hd!, p));
+        const which = selectFrettingHand(hands, quad);
+        if (which >= 0) {
+          lastHandAt = now;
+          const raw = fingertips(hands[which]);
+          tips = new Map([...raw].map(([finger, p]) => [finger, filters.get(finger)!.filter(p, now)]));
+        }
+      }
+      const handOk = now - lastHandAt <= NO_HAND_TIMEOUT_MS;
+      if (!handOk) {
+        tips = new Map();
+        filters.forEach((fl) => fl.reset());
+      }
+      if (handOk !== handShown) {
+        handShown = handOk;
+        setHandVisible(handOk);
+      }
+
+      // ---- arrival ----
+      if (arrivalBeat !== targetIdx) {
+        arrival = new Map();
+        arrivalBeat = targetIdx;
+      }
+      const tol = toleranceFromFretWidth(targetModel.fretWidthPx);
+      const arrived = new Set<Finger>();
+      for (const [finger, target] of targetModel.targets) {
+        let st = arrival.get(finger);
+        if (!st) arrival.set(finger, (st = newArrivalState()));
+        if (hasArrived(tips.get(finger) ?? null, target, tol, DWELL_MS, now, st)) arrived.add(finger);
+      }
+
+      if (f.showGrid) drawGrid(ctx, fretboardLines(f.geometry, f.Hd, 15));
+
+      let intensity = 1;
+      if (f.mode === 'play' && f.playing) {
+        const b = songBeats[shownIdx];
+        const ms = ((b?.durationTicks ?? 960) / 960) * (60_000 / (song.score.tempo || 120)) / (f.speed / 100);
+        intensity = Math.min(1, Math.max(0, (now - beatStartedAt.current) / Math.max(120, ms)));
+      }
+
+      if (targetIdx === shownIdx) {
+        drawOverlay(ctx, model, handOk ? { tips, arrived, intensity } : null);
+      } else {
+        drawOverlay(ctx, model, null);
+        if (handOk) drawOverlay(ctx, { ...targetModel, dots: [], opens: [], mutes: [], barre: undefined, chordLabel: undefined, edges: [], ghosts: [] }, { tips, arrived, intensity });
+      }
+
+      // ---- auto-advance (step mode, finger-based wait) ----
+      if (f.mode === 'step' && f.autoAdvance && handOk) {
+        const shownFor = now - beatStartedAt.current;
+        const need = targetModel.targets.size;
+        if ((need > 0 && arrived.size === need && shownFor > MIN_BEAT_MS) || (need === 0 && shownFor > 1100)) {
+          beatStartedAt.current = now; // guard against double-advance before React re-renders
+          f.next();
+        }
+      }
+    };
+    raf = requestAnimationFrame(loopFn);
+    return () => cancelAnimationFrame(raf);
+  }, [song]);
+
+  // ---------- calibration ----------
+  const saveCal = (c: Cal) => {
+    setCal(c);
+    if (source === 'webcam') saveCalibration(c);
+    setPhase('play');
+  };
+
+  useEffect(() => {
+    if (source === 'webcam' && cal) saveCalibration({ ...cal, preset, mirror });
+  }, [preset, mirror, cal, source]);
+
+  const current = beats[index];
+  const trackerMsg =
+    phase !== 'play'
+      ? null
+      : synthetic
+        ? null
+        : tracker.status === 'loading'
+          ? 'Loading hand tracking…'
+          : tracker.status === 'error'
+            ? tracker.message
+            : tracker.status === 'ready' && !handVisible
+              ? 'Hand not detected: showing note dots only.'
+              : null;
+
+  return (
+    <div className="practice">
+      <header className="practice-header">
+        <button className="btn ghost" onClick={onExit} aria-label="Back to library">
+          ← Library
+        </button>
+        <div className="practice-title">
+          <h1>{song.title}</h1>
+          <span className="muted small">
+            {source === 'demo' ? 'Demo' : 'Webcam'} · chords: {shapes.source === 'bundled' ? `built-in set (${shapes.count})` : `${shapes.count} shapes`}
+          </span>
+        </div>
+        {song.tracks.length > 1 && (
+          <label className="field inline">
+            Track
+            <select
+              value={song.adapted.trackIndex}
+              onChange={(e) => onSongChange(switchTrack(song, Number(e.target.value), shapes.index))}
+            >
+              {song.tracks.map((t) => (
+                <option key={t.index} value={t.index}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <button className="btn ghost icon" onClick={() => setHelpOpen(true)} aria-label="Keyboard shortcuts">
+          ?
+        </button>
+      </header>
+
+      <TabStrip
+        ref={tabRef}
+        score={song.score}
+        trackIndex={song.adapted.trackIndex}
+        onPlayedBeat={onPlayedBeat}
+        onBeatClick={(id) => {
+          const i = song.adapted.beatIdToIndex.get(id);
+          if (i !== undefined && i >= 0) setIndex(i);
+        }}
+        onPlayingChange={setPlaying}
+      />
+
+      <div className="stage-wrap" ref={wrapRef}>
+        <div className="stage" ref={stageRef} style={{ width: stageSize.w, height: stageSize.h }}>
+          <video
+            ref={videoRef}
+            className="stage-media"
+            style={{ transform: mirror ? 'scaleX(-1)' : undefined, display: synthetic ? 'none' : undefined }}
+            playsInline
+            muted
+            onLoadedMetadata={onLoadedMetadata}
+          />
+          {synthetic && <img className="stage-media" src={synthetic} alt="Simulated guitar neck" style={{ transform: mirror ? 'scaleX(-1)' : undefined }} />}
+          <canvas ref={canvasRef} className="stage-canvas" />
+
+          {phase === 'calibrate' && stageSize.w > 0 && (
+            <Calibration
+              width={stageSize.w}
+              height={stageSize.h}
+              mirror={mirror}
+              preset={preset}
+              initialTaps={cal?.taps}
+              onPresetChange={setPreset}
+              onSave={saveCal}
+              onCancel={cal ? () => setPhase('play') : undefined}
+              panelHost={calHost}
+            />
+          )}
+
+          {phase === 'camera-gate' && (
+            <div className="stage-message">
+              <h2>Point your webcam at your guitar neck</h2>
+              <p>
+                Don't Fret draws the next notes right on the live video of your fretboard. The video stays in your browser;
+                nothing is uploaded.
+              </p>
+              <button className="btn primary" onClick={startCamera}>
+                Turn on camera
+              </button>
+            </div>
+          )}
+          {phase === 'camera-error' && (
+            <div className="stage-message" role="alert">
+              <h2>Camera unavailable</h2>
+              <p>{cameraError}</p>
+              <div className="row center">
+                <button className="btn primary" onClick={startCamera}>
+                  Try again
+                </button>
+                <button className="btn ghost" onClick={onExit}>
+                  Back
+                </button>
+              </div>
+            </div>
+          )}
+          {phase === 'loading' && <div className="stage-message subtle">Starting video…</div>}
+
+          {phase === 'play' && (
+            <div className="stage-status">
+              {current?.chordName && <span className="pill chord">{current.chordName}</span>}
+              {current && <span className="pill">p{current.position ?? '–'}</span>}
+              {trackerMsg && <span className="pill warn">{trackerMsg}</span>}
+              {notice && <span className="pill info">{notice}</span>}
+            </div>
+          )}
+          {phase === 'play' && summaryShown && (
+            <div className="toast-inline">Fingering ready: {summaryText(song.summary)}.</div>
+          )}
+        </div>
+      </div>
+
+      {phase === 'calibrate' && <div className="cal-host" ref={setCalHost} />}
+      <footer className="controls" hidden={phase === 'calibrate'}>
+        <div className="seg" role="group" aria-label="Mode">
+          <button className={mode === 'step' ? 'on' : ''} onClick={() => mode !== 'step' && toggleMode()}>
+            Step
+          </button>
+          <button className={mode === 'play' ? 'on' : ''} onClick={() => mode !== 'play' && toggleMode()}>
+            Play-along
+          </button>
+        </div>
+
+        {mode === 'step' ? (
+          <div className="row">
+            <button className="btn" onClick={prev} disabled={index === 0} aria-label="Previous beat">
+              ◀
+            </button>
+            <span className="counter">
+              {index + 1} / {total}
+            </span>
+            <button className="btn" onClick={next} aria-label="Next beat">
+              ▶
+            </button>
+            <label className="check">
+              <input type="checkbox" checked={autoAdvance} onChange={(e) => setAutoAdvance(e.target.checked)} />
+              Advance when fingers arrive
+            </label>
+          </div>
+        ) : (
+          <div className="row">
+            <button className="btn primary" onClick={() => tabRef.current?.playPause()}>
+              {playing ? 'Pause' : 'Play'}
+            </button>
+            <label className="field inline">
+              Speed {speed}%
+              <input type="range" min={25} max={100} step={5} value={speed} onChange={(e) => setSpeed(Number(e.target.value))} />
+            </label>
+          </div>
+        )}
+
+        <div className="row">
+          <button className="btn ghost" onClick={() => setLoopPoint('a')} title="Set loop start ([)">
+            A{loop ? ` ${loop.a + 1}` : ''}
+          </button>
+          <button className="btn ghost" onClick={() => setLoopPoint('b')} title="Set loop end (])">
+            B{loop?.b !== null && loop?.b !== undefined ? ` ${loop.b + 1}` : ''}
+          </button>
+          {loop && (
+            <button className="btn ghost" onClick={() => setLoop(null)} title="Clear loop (\)">
+              ✕ loop
+            </button>
+          )}
+        </div>
+
+        <div className="row">
+          <label className="check">
+            <input type="checkbox" checked={mirror} onChange={(e) => setMirror(e.target.checked)} />
+            Mirror
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={showGrid} onChange={(e) => setShowGrid(e.target.checked)} />
+            Grid
+          </label>
+          <button className="btn ghost" onClick={recalibrate} disabled={phase !== 'play'}>
+            Recalibrate (C)
+          </button>
+        </div>
+      </footer>
+
+      {helpOpen && <ShortcutHelp onClose={() => setHelpOpen(false)} />}
+    </div>
+  );
+}

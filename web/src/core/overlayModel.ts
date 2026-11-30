@@ -1,6 +1,6 @@
 // Fingered beat + fretboard geometry + H → screen-space draw instructions (SPEC §4.8).
 import type { Beat, Finger, Pt } from './types';
-import { MUTE_X, OPEN_X, fretX, pressPoint, stringY, type FretboardGeometry } from './fretboard';
+import { MUTE_X, OPEN_X, fretX, pressPoint, stringY, widthAt, type FretboardGeometry } from './fretboard';
 import { applyHomography, type Mat3 } from './homography';
 
 export const FINGER_COLORS: Record<Finger, string> = {
@@ -121,8 +121,10 @@ export function buildOverlay(beat: Beat | undefined, g: FretboardGeometry, H: Ma
   }
 
   if (beat.chordName) {
-    const x = -0.06;
-    model.chordLabel = { p: P({ x, y: 0 }), text: beat.chordName };
+    // Just outside the high-E edge near the first frets, so it never covers a dot.
+    const x = fretX(1.5);
+    const w = widthAt(g, x);
+    model.chordLabel = { p: P({ x, y: -w / 2 - w * 0.45 }), text: beat.chordName };
   }
 
   (opts.nextBeats ?? []).slice(0, 2).forEach((nb, i) => {

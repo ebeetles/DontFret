@@ -1,0 +1,47 @@
+[
+  {
+    "slug": "ode-to-joy",
+    "title": "Ode to Joy",
+    "composer": "L. van Beethoven (melody)",
+    "level": "Beginner \u00b7 single notes",
+    "credit": "Public-domain melody, arranged for Don't Fret.",
+    "file": "ode-to-joy.txt",
+    "format": "ascii"
+  },
+  {
+    "slug": "open-chord-workout",
+    "title": "Open Chord Workout",
+    "composer": "Don't Fret exercise",
+    "level": "Beginner \u00b7 chords",
+    "credit": "Original exercise: G, C, D, Em, Am, E, A, Dm, F barre, A barre (5th fret), Bm.",
+    "file": "open-chord-workout.txt",
+    "format": "ascii"
+  },
+  {
+    "slug": "shift-study",
+    "title": "Single-String Shift Study",
+    "composer": "Don't Fret exercise",
+    "level": "Intermediate \u00b7 position shifts",
+    "credit": "Original exercise: C major on the A string, D major on the D string.",
+    "file": "shift-study.txt",
+    "format": "ascii"
+  },
+  {
+    "slug": "romanza",
+    "title": "Romanza (Spanish Romance), opening",
+    "composer": "Anonymous",
+    "level": "Intermediate \u00b7 arpeggios",
+    "credit": "Public-domain melody (anonymous, 19th c.), simplified arrangement for Don't Fret.",
+    "file": "romanza.txt",
+    "format": "ascii"
+  },
+  {
+    "slug": "twelve-bar-riff",
+    "title": "Twelve-Bar Shuffle Riff in A",
+    "composer": "Don't Fret exercise",
+    "level": "Beginner \u00b7 rhythm, play-along",
+    "credit": "Original exercise, MusicXML with tab data (tests the file-import path).",
+    "file": "twelve-bar-riff.musicxml",
+    "format": "musicxml"
+  }
+]
