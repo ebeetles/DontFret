@@ -33,7 +33,7 @@ export function deviceId(): string {
   }
 }
 
-type RequestOpts = { method?: string; body?: BodyInit | object; timeoutMs?: number };
+type RequestOpts = { method?: string; body?: BodyInit | object; timeoutMs?: number; keepalive?: boolean };
 
 async function request<T>(path: string, opts: RequestOpts = {}): Promise<T> {
   if (!backendConfigured) throw new ApiError('No backend configured (offline mode).');
@@ -47,7 +47,13 @@ async function request<T>(path: string, opts: RequestOpts = {}): Promise<T> {
     headers['Content-Type'] = 'application/json';
   }
   try {
-    const res = await fetch(`${API_BASE}${path}`, { method: opts.method ?? 'GET', headers, body, signal: ctrl.signal });
+    const res = await fetch(`${API_BASE}${path}`, {
+      method: opts.method ?? 'GET',
+      headers,
+      body,
+      signal: ctrl.signal,
+      keepalive: opts.keepalive,
+    });
     if (res.status === 204) return undefined as T;
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new ApiError(data.error ?? `Server error (${res.status}).`, res.status);
@@ -154,8 +160,9 @@ export type PracticeSession = {
   tempoPct: number;
 };
 
+/** keepalive lets the request finish while the page is being closed. */
 export function logSession(s: PracticeSession): Promise<unknown> {
-  return request('/api/sessions', { method: 'POST', body: s });
+  return request('/api/sessions', { method: 'POST', body: s, keepalive: true });
 }
 
 export type Progress = { sessions: number; totalSeconds: number; bestPct: number; lastPracticedAt: string | null };

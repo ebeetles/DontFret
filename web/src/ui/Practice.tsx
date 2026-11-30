@@ -1,6 +1,7 @@
 // Play mode (SPEC §6.2): tab strip on top, video + overlay below, step / play-along modes,
 // A/B loop, speed, finger lines with arrival detection.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type * as alphaTab from '@coderline/alphatab';
 import type { Finger, Pt } from '../core/types';
 import { fretboardLines, fretX, homographyFromTaps, makeGeometry, neckQuad, type GuitarPreset } from '../core/fretboard';
 import { applyHomography, multiplyMat3, type Mat3 } from '../core/homography';
@@ -358,10 +359,12 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
   useEffect(() => {
     sessionStart.current = new Date();
     reached.current = 0;
-    return () => {
+    let sent = false;
+    const send = () => {
       const durationS = Math.round((Date.now() - sessionStart.current.getTime()) / 1000);
       const l = live.current;
-      if (durationS < 15 || !l.serverOnline) return;
+      if (sent || durationS < 15 || !l.serverOnline) return;
+      sent = true;
       logSession({
         songId: song.id,
         startedAt: sessionStart.current.toISOString(),
@@ -370,6 +373,12 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
         beatsTotal: l.total,
         tempoPct: l.speed,
       }).catch(() => undefined);
+    };
+    // Closing the tab skips React cleanup, so also send on pagehide.
+    window.addEventListener('pagehide', send);
+    return () => {
+      window.removeEventListener('pagehide', send);
+      send();
     };
   }, [song.id]);
 
@@ -571,6 +580,7 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
         ref={tabRef}
         score={song.score}
         trackIndex={song.adapted.trackIndex}
+        stepBeat={mode === 'step' ? (song.adapted.indexToBeat[index] as unknown as alphaTab.model.Beat) : null}
         onPlayedBeat={onPlayedBeat}
         onBeatClick={(id) => {
           const i = song.adapted.beatIdToIndex.get(id);

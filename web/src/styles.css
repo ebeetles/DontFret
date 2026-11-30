@@ -125,6 +125,9 @@ input[type='range'] { accent-color: var(--accent); width: 140px; }
 .tabstrip .at-cursor-bar { background: rgba(245, 158, 11, 0.18); }
 .tabstrip .at-cursor-beat { background: rgba(217, 119, 6, 0.75); width: 3px; }
 .tabstrip .at-highlight * { fill: #b45309; stroke: #b45309; }
+.tabstrip-surface { position: relative; width: max-content; min-width: 100%; }
+.tabstrip.step .at-cursor-beat, .tabstrip.step .at-cursor-bar { visibility: hidden; }
+.step-cursor { position: absolute; width: 22px; margin-left: -11px; background: rgba(245, 158, 11, 0.28); border-left: 2px solid #d97706; border-right: 2px solid #d97706; border-radius: 4px; pointer-events: none; transition: left 0.12s ease-out; }
 .tabstrip-loading, .tabstrip-error { position: absolute; top: 0.5rem; left: 0.75rem; font-size: 0.8rem; color: #6b6158; z-index: 2; }
 .tabstrip-error { color: #b91c1c; }
 

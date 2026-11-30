@@ -14,6 +14,8 @@ export type TabStripHandle = {
 type Props = {
   score: alphaTab.model.Score;
   trackIndex: number;
+  /** Step mode: the beat to mark with our own cursor (alphaTab's cursor only tracks playback). */
+  stepBeat?: alphaTab.model.Beat | null;
   onPlayedBeat?: (beatId: number) => void;
   onBeatClick?: (beatId: number) => void;
   onPlayingChange?: (playing: boolean) => void;
@@ -21,14 +23,17 @@ type Props = {
 };
 
 export const TabStrip = forwardRef<TabStripHandle, Props>(function TabStrip(
-  { score, trackIndex, onPlayedBeat, onBeatClick, onPlayingChange, onPlayerReady },
+  { score, trackIndex, stepBeat, onPlayedBeat, onBeatClick, onPlayingChange, onPlayerReady },
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const apiRef = useRef<alphaTab.AlphaTabApi | null>(null);
+  const seekTimer = useRef<number | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [rendering, setRendering] = useState(true);
+  const [renderCount, setRenderCount] = useState(0);
+  const [stepCursor, setStepCursor] = useState<{ x: number; y: number; h: number } | null>(null);
   const cb = useRef({ onPlayedBeat, onBeatClick, onPlayingChange, onPlayerReady });
   cb.current = { onPlayedBeat, onBeatClick, onPlayingChange, onPlayerReady };
 
@@ -53,8 +58,12 @@ export const TabStrip = forwardRef<TabStripHandle, Props>(function TabStrip(
       },
     } as unknown as alphaTab.Settings);
     apiRef.current = api;
+    if (import.meta.env.DEV) (window as unknown as { __alphaTab: unknown }).__alphaTab = api;
     api.renderStarted.on(() => setRendering(true));
-    api.renderFinished.on(() => setRendering(false));
+    api.renderFinished.on(() => {
+      setRendering(false);
+      setRenderCount((n) => n + 1);
+    });
     api.error.on((e) => {
       console.warn('alphaTab error', e);
       setError('The tab view hit an error. The overlay still works; try reloading the song.');
@@ -74,10 +83,35 @@ export const TabStrip = forwardRef<TabStripHandle, Props>(function TabStrip(
     apiRef.current?.renderScore(score, [trackIndex]);
   }, [score, trackIndex]);
 
+  // Position the step cursor from alphaTab's layout bounds and keep it in view.
+  useEffect(() => {
+    const api = apiRef.current;
+    if (!stepBeat || !api?.boundsLookup) {
+      setStepCursor(null);
+      return;
+    }
+    const b = api.boundsLookup.findBeat(stepBeat);
+    if (!b) {
+      setStepCursor(null);
+      return;
+    }
+    const bar = b.barBounds.masterBarBounds.visualBounds;
+    const x = b.onNotesX;
+    setStepCursor({ x, y: bar.y, h: bar.h });
+    const scroller = scrollRef.current;
+    if (scroller && (x < scroller.scrollLeft + 40 || x > scroller.scrollLeft + scroller.clientWidth - 80)) {
+      scroller.scrollTo({ left: Math.max(0, x - 120), behavior: 'smooth' });
+    }
+  }, [stepBeat, renderCount]);
+
   useImperativeHandle(ref, () => ({
     seekToTick(tick) {
-      const api = apiRef.current;
-      if (api) api.tickPosition = tick;
+      // Coalesce rapid steps (key repeat) so only the latest seek reaches the player.
+      window.clearTimeout(seekTimer.current);
+      seekTimer.current = window.setTimeout(() => {
+        const api = apiRef.current;
+        if (api) api.tickPosition = tick;
+      }, 40);
     },
     playPause() {
       apiRef.current?.playPause();
@@ -100,10 +134,15 @@ export const TabStrip = forwardRef<TabStripHandle, Props>(function TabStrip(
   }));
 
   return (
-    <div className="tabstrip" ref={scrollRef}>
+    <div className={`tabstrip${stepBeat ? ' step' : ''}`} ref={scrollRef}>
       {rendering && <div className="tabstrip-loading">Rendering tab…</div>}
       {error && <div className="tabstrip-error">{error}</div>}
-      <div ref={hostRef} />
+      <div className="tabstrip-surface">
+        <div ref={hostRef} />
+        {stepCursor && (
+          <div className="step-cursor" style={{ left: stepCursor.x, top: stepCursor.y, height: stepCursor.h }} aria-hidden />
+        )}
+      </div>
     </div>
   );
 });

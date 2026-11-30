@@ -135,7 +135,7 @@ export function App() {
       void save(song);
     });
 
-  const onOpenMine = (meta: SongMeta) =>
+  const onOpenMine = (meta: SongMeta, source: VideoSource) =>
     withBusy(`Loading “${meta.title}”…`, async () => {
       const { song: rec } = await getSong(meta.id);
       const stale = rec.fingeringVersion < FINGERING_VERSION;
@@ -152,7 +152,7 @@ export function App() {
       if (stale || song.song !== rec.fingered) {
         updateFingering(rec.id, song.song, FINGERING_VERSION).catch(() => undefined);
       }
-      open(song, 'webcam');
+      open(song, source);
     });
 
   return (

@@ -11,7 +11,7 @@ type Props = {
   shapes: LoadedShapes;
   busy: string | null;
   onOpenBundled: (entry: BundledSong, source: VideoSource) => void;
-  onOpenMine: (meta: SongMeta) => void;
+  onOpenMine: (meta: SongMeta, source: VideoSource) => void;
   onUpload: (file: File) => void;
   onPaste: (text: string, title: string) => void;
   onDemo: () => void;
@@ -174,8 +174,11 @@ export function Home({ serverStatus, shapes, busy, onOpenBundled, onOpenMine, on
                     <ProgressLine p={progress[m.id]} />
                   </div>
                   <div className="card-actions">
-                    <button className="btn primary" disabled={!!busy} onClick={() => onOpenMine(m)}>
+                    <button className="btn primary" disabled={!!busy} onClick={() => onOpenMine(m, 'webcam')}>
                       Practice
+                    </button>
+                    <button className="btn ghost" disabled={!!busy} onClick={() => onOpenMine(m, 'demo')}>
+                      Try in demo
                     </button>
                     <button className="btn ghost danger" onClick={() => remove(m.id)}>
                       Delete
