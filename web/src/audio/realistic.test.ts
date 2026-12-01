@@ -43,7 +43,7 @@ function guitarString(midi: number, o: StringOpts, r: () => number): Float32Arra
 }
 
 /** Mix into a small room (two feedback combs), add fan noise, record through a laptop mic (150 Hz low cut). */
-function room(totalS: number, events: { atS: number; sig: Float32Array }[], seed = 5): Float32Array {
+function room(totalS: number, events: { atS: number; sig: Float32Array }[], seed = 5, noiseDb = -50): Float32Array {
   const out = new Float32Array(Math.round(totalS * SR));
   for (const e of events) {
     const off = Math.round(e.atS * SR);
@@ -54,7 +54,7 @@ function room(totalS: number, events: { atS: number; sig: Float32Array }[], seed
   }
   const a = Math.exp((-2 * Math.PI * 150) / SR);
   const r = rng(seed);
-  const noise = Math.pow(10, -50 / 20) * 1.7;
+  const noise = Math.pow(10, noiseDb / 20) * 1.7;
   let px = 0;
   let py = 0;
   let pink = 0;
@@ -99,16 +99,22 @@ const m = (n: string) => nameToMidi(n)!;
 const MELODY = ['E4', 'B3', 'G3', 'B3', 'C4', 'A3', 'E4', 'D4'].map(m);
 const GAP_MS = 450;
 
-/** The melody, each note left ringing (fingerpicked on different strings), loudness varying by ~8 dB. */
-function melody(seed: number, tuningCents: number) {
+/**
+ * The melody, each note left ringing (fingerpicked on different strings), loudness varying by
+ * ~8 dB around `levelDb` (0 = a normally played acoustic near a laptop, ~76% on the meter).
+ */
+function melody(seed: number, tuningCents: number, levelDb = 0, noiseDb = -50) {
   const r = rng(seed);
+  const gain = 0.3 * Math.pow(10, levelDb / 20);
   const times = MELODY.map((_, i) => 300 + i * GAP_MS);
   const sig = room(
     0.4 + MELODY.length * (GAP_MS / 1000) + 0.8,
     MELODY.map((midi, i) => ({
       atS: times[i] / 1000,
-      sig: guitarString(midi, { cents: tuningCents + (r() * 2 - 1) * 10, pluckPos: 0.15 + r() * 0.2, gain: 0.3 * (0.4 + r() * 0.6), dur: 1.5 }, r),
+      sig: guitarString(midi, { cents: tuningCents + (r() * 2 - 1) * 10, pluckPos: 0.15 + r() * 0.2, gain: gain * (0.4 + r() * 0.6), dur: 1.5 }, r),
     })),
+    5,
+    noiseDb,
   );
   return { sig, times };
 }
@@ -166,6 +172,25 @@ describe('NoteListener with guitar-like sound in a room', { timeout: 120_000 }, 
   });
 
   it('nothing registers from room noise or the mic starting up', () => {
-    expect(stream(room(2, []))).toEqual([]);
+    for (const noiseDb of [-40, -50, -65]) expect(stream(room(3, [], 5, noiseDb)), `room ${noiseDb} dBFS`).toEqual([]);
+  });
+
+  it('a quiet guitar is heard as long as it stands out from the room (unplugged electric, soft acoustic)', () => {
+    // Room noise ≈ noiseDb − 2 dBFS; playing levels peak ≈ −14 dBFS + levelDb (−20 ≈ 44% on the
+    // meter, which used to miss a third of the notes in a typical room).
+    const cases: [noiseDb: number, levelDb: number][] = [
+      [-50, 0],
+      [-50, -10],
+      [-50, -20],
+      [-65, -30],
+      [-65, -40],
+      [-40, -10],
+    ];
+    for (const [noiseDb, levelDb] of cases) {
+      for (let seed = 1; seed <= 3; seed++) {
+        const { sig } = melody(seed * 31, 0, levelDb, noiseDb);
+        expect(follow(sig, MELODY.map((x) => [x])), `room ${noiseDb} dBFS, playing ${levelDb} dB, seed ${seed}`).toBe(MELODY.length);
+      }
+    }
   });
 });

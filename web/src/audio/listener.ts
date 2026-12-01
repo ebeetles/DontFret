@@ -37,6 +37,12 @@ export function expectationFor(beat: Beat | undefined, tuning: readonly string[]
 // ---------- spectrum tests ----------
 
 const MAX_HARMONIC_HZ = 5000;
+/**
+ * Smallest partial worth looking at (−100 dBFS): effectively "not digital silence". Loudness
+ * isn't the test; standing out of the neighbourhood is (see noteEvidence), so a quiet guitar
+ * is judged like a loud one.
+ */
+const MIN_PEAK = 1e-5;
 
 function median(a: Float32Array, lo: number, hi: number, skipLo: number, skipHi: number): number {
   const vals: number[] = [];
@@ -57,7 +63,7 @@ export type NoteEvidence = { present: boolean; score: number };
  * octave up, which only has even harmonics of this one. The fundamental itself isn't required:
  * laptop mics barely pick up a low E's 82 Hz.
  */
-export function noteEvidence(mag: Float32Array, sampleRate: number, fftSize: number, midi: number, floor = 3e-4): NoteEvidence {
+export function noteEvidence(mag: Float32Array, sampleRate: number, fftSize: number, midi: number, floor = MIN_PEAK): NoteEvidence {
   const f0 = midiToHz(midi);
   const binHz = sampleRate / fftSize;
   const nyq = mag.length - 2;
@@ -118,8 +124,8 @@ export function contrastSpectrum(mag: Float32Array, before: Float32Array): Float
 export function spectrumMatches(mag: Float32Array, sampleRate: number, fftSize: number, midis: readonly number[], fresh: Float32Array = mag): boolean {
   if (midis.length === 0) return true;
   const peakOf = (a: Float32Array) => a.reduce((m, v) => (v > m ? v : m), 0);
-  const floor = Math.max(3e-4, peakOf(mag) * 0.01); // ignore anything 40 dB below the loudest partial
-  const freshFloor = Math.max(3e-4, peakOf(fresh) * 0.01);
+  const floor = Math.max(MIN_PEAK, peakOf(mag) * 0.01); // ignore anything 40 dB below the loudest partial
+  const freshFloor = Math.max(MIN_PEAK, peakOf(fresh) * 0.01);
   const ev = midis.map((m) => noteEvidence(mag, sampleRate, fftSize, m, floor));
   const evFresh = (m: number) => noteEvidence(fresh, sampleRate, fftSize, m, freshFloor);
   if (midis.length === 1) {
@@ -164,6 +170,16 @@ const MATCH_UNTIL_MS = 380;
 const MIN_ONSET_GAP_MS = 200;
 /** The first moments of a stream (mic or filter start-up) look like a burst of sound. */
 const WARMUP_MS = 200;
+/** A bin only counts toward a pluck above this multiple of its background (~14 dB): strict per bin, so room noise stays silent and the overall threshold can be low. */
+const ABOVE_FLOOR = 5;
+
+/**
+ * Background tracker: drops quickly to quieter levels, creeps up slowly (~40 s time constant at
+ * 47 updates/s), so notes come and go over it but a louder room is learned within a minute.
+ */
+function trackFloor(floor: number, value: number): number {
+  return value < floor ? floor + 0.2 * (value - floor) : floor + 0.0005 * (value - floor);
+}
 
 export class NoteListener {
   readonly sampleRate: number;
@@ -172,13 +188,16 @@ export class NoteListener {
   private written = 0;
   private pending = 0;
   private prevLog: Float32Array | null = null;
-  private flux: { t: number; v: number; rms: number }[] = [];
+  private flux: { t: number; v: number; rms: number; quiet: boolean }[] = [];
   private frames: Frame[] = [];
   private onsets: Onset[] = [];
   private lastUsedT = -Infinity;
   /** Re-armed once the flux falls back after an onset, so one strum's staggered strings count once. */
   private armed = true;
   private startT: number | null = null;
+  /** Background level per frequency bin (short window) and overall: what the room sounds like. */
+  private binFloor: Float32Array | null = null;
+  private rmsFloor = 0;
   /** Level of the latest hop, dBFS. */
   level = -Infinity;
 
@@ -261,19 +280,29 @@ export class NoteListener {
     for (let i = end - this.o.hop; i < end; i++) ss += this.ring[((i % len) + len) % len] ** 2;
     const rms = Math.sqrt(ss / this.o.hop);
     this.level = 20 * Math.log10(rms + 1e-12);
+    const rmsFloorBefore = this.rmsFloor || rms;
+    this.rmsFloor = trackFloor(rmsFloorBefore, rms);
 
-    // Onsets: positive spectral flux on a short window, log-compressed.
+    // Onsets: positive spectral flux on a short window. Each bin counts by how far it stands
+    // above its own background, in log terms, so a soft pluck in a quiet room (an unplugged
+    // electric, a nylon-string guitar, a laptop across the room) registers like a loud one,
+    // while room noise sitting at its background contributes nothing.
     const short = magnitudeSpectrum(this.ring, end, this.o.onsetSize);
     const binHz = this.sampleRate / this.o.onsetSize;
     const lo = Math.floor(70 / binHz);
     const hi = Math.min(short.length - 1, Math.ceil(6000 / binHz));
+    this.binFloor ??= Float32Array.from(short);
+    const floor = this.binFloor;
     const log = new Float32Array(short.length);
-    for (let i = lo; i <= hi; i++) log[i] = Math.log1p(1000 * short[i]);
+    for (let i = lo; i <= hi; i++) {
+      log[i] = Math.log(Math.max(1, short[i] / (ABOVE_FLOOR * Math.max(floor[i], 1e-7))));
+      floor[i] = trackFloor(floor[i], short[i]);
+    }
     let v = 0;
     if (this.prevLog) for (let i = lo; i <= hi; i++) v += Math.max(0, log[i] - this.prevLog[i]);
     v /= hi - lo + 1;
     this.prevLog = log;
-    this.flux.push({ t, v, rms });
+    this.flux.push({ t, v, rms, quiet: rms < rmsFloorBefore * 1.26 });
     if (this.flux.length > 48) this.flux.shift();
     this.pickOnset();
 
@@ -294,7 +323,7 @@ export class NoteListener {
     const after = this.flux[n - 1].v;
     const hist = this.flux.slice(0, n - 2).map((f) => f.v).sort((a, b) => a - b);
     const med = hist.length ? hist[hist.length >> 1] : 0;
-    const threshold = Math.max(0.04, med * 2.5 + 0.02);
+    const threshold = Math.max(0.02, med * 2.5 + 0.01);
     if (!this.armed) {
       if (cur.v < threshold * 0.4) this.armed = true;
       return;
@@ -303,7 +332,8 @@ export class NoteListener {
     // No "loudness must go up" test: a softer note played over strings still ringing barely
     // changes the total level, yet its burst of new partials is plain in the flux.
     if (cur.t - (this.startT ?? 0) < WARMUP_MS) return;
-    if (cur.v < threshold || 20 * Math.log10(cur.rms + 1e-12) < -55) return;
+    // Some sound over the room (~2 dB; the per-bin test above does the real work), not silence.
+    if (cur.v < threshold || cur.quiet || cur.rms < 1e-5) return;
     const last = this.onsets[this.onsets.length - 1];
     if (last && cur.t - last.t < MIN_ONSET_GAP_MS) return;
     this.onsets.push({ t: cur.t, used: false, rejected: new Set() });
