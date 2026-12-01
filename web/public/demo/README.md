@@ -21,6 +21,8 @@ Demo mode looks for two files here:
 ```
 
 Tap order: nut low-E edge, nut high-E edge, 12th-fret low-E edge, 12th-fret high-E edge.
+The taps must describe the clip's **first frame**: live fretboard tracking starts from that frame
+(and restarts there each time the clip loops), so the guitar can move freely after it.
 An easy way to get the numbers: play the clip in the app's webcam calibration flow, or open the
 demo, press `C`, tap the corners, then copy `localStorage['df.calibration.webcam']` from a
 webcam session with the same framing.

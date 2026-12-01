@@ -11,6 +11,7 @@ const SHORTCUTS: [string, string][] = [
   ['C', 'Recalibrate the fretboard'],
   ['M', 'Mirror the video'],
   ['G', 'Show / hide the fret grid'],
+  ['F', 'Follow the guitar as it moves (live tracking) on / off'],
   ['Home', 'Back to the first beat'],
   ['?', 'This help'],
 ];

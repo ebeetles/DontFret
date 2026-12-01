@@ -10,7 +10,9 @@ import { hasArrived, newArrivalState, toleranceFromFretWidth, type ArrivalState 
 import { selectFrettingHand, fingertips } from '../vision/handSelect';
 import { PointFilter } from '../vision/smoothing';
 import { HandTracker, HandTrackerError } from '../vision/handTracker';
-import { renderSyntheticFretboard, SimulatedHand, SYNTHETIC_CALIBRATION, SYNTH_H, SYNTH_W } from '../vision/synthetic';
+import { FretboardTracker, grownHull, type TrackStatus } from '../vision/fretboardTracker';
+import { grayFromRGBA, type Gray } from '../vision/opticalFlow';
+import { SimulatedHand, SyntheticGuitar, syntheticTaps, SYNTHETIC_CALIBRATION, SYNTH_H, SYNTH_W } from '../vision/synthetic';
 import { loadCalibration, parseCalibration, saveCalibration, type Calibration as Cal } from '../app/calibrationStore';
 import { summaryText, switchTrack, type LoadedSong } from '../app/songLoader';
 import type { LoadedShapes } from '../app/chordShapes';
@@ -28,6 +30,15 @@ type Mode = 'step' | 'play';
 const NO_HAND_TIMEOUT_MS = 500;
 const DWELL_MS = 250;
 const MIN_BEAT_MS = 450;
+/** Width of the grayscale frame the fretboard tracker works on. */
+const TRACK_W = 640;
+const TRACK_INTERVAL_MS = 30;
+
+/** Where the tracker looks for features: the fretboard from just behind the nut to the 14th fret. */
+function trackRegion(geometry: ReturnType<typeof makeGeometry>, taps: readonly Pt[]): Pt[] {
+  const H = homographyFromTaps(geometry, taps);
+  return neckQuad(geometry, -0.06, fretX(14), 0.92).map((p) => applyHomography(H, p));
+}
 
 type Props = {
   song: LoadedSong;
@@ -48,7 +59,8 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
 
   const [phase, setPhase] = useState<Phase>(source === 'webcam' ? 'camera-gate' : 'loading');
   const [cameraError, setCameraError] = useState<string | null>(null);
-  const [synthetic, setSynthetic] = useState<string | null>(null); // data URL of the simulated view
+  const [synthetic, setSynthetic] = useState(false); // simulated guitar instead of video
+  const synthRef = useRef<HTMLCanvasElement>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [videoSize, setVideoSize] = useState({ w: 16, h: 9 });
   const [stageSize, setStageSize] = useState({ w: 0, h: 0 });
@@ -66,6 +78,14 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
   const [tracker, setTracker] = useState<{ status: 'off' | 'loading' | 'ready' | 'error'; message?: string }>({ status: 'off' });
   const [handVisible, setHandVisible] = useState(false);
   const [summaryShown, setSummaryShown] = useState(true);
+  // Live fretboard tracking: the overlay follows the guitar instead of staying where it was calibrated.
+  const [follow, setFollow] = useState(true);
+  const [sway, setSway] = useState(true); // simulated guitar only
+  const [trackState, setTrackState] = useState<'off' | TrackStatus>('off');
+  const [recalTaps, setRecalTaps] = useState<Pt[] | null>(null);
+  const liveTapsRef = useRef<Pt[] | null>(null);
+  /** Bumped whenever tracking must restart from the current frame with the calibration taps. */
+  const keyframeReq = useRef(0);
 
   const beats = song.song.beats;
   const total = beats.length;
@@ -139,7 +159,7 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
         v.muted = true;
         await v.play().catch(() => undefined);
       } else {
-        setSynthetic(renderSyntheticFretboard());
+        setSynthetic(true);
         setVideoSize({ w: SYNTH_W, h: SYNTH_H });
         setCal(SYNTHETIC_CALIBRATION);
         setPreset(SYNTHETIC_CALIBRATION.preset);
@@ -194,14 +214,11 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
 
   // ---------- geometry ----------
   const geometry = useMemo(() => makeGeometry(preset), [preset]);
-  const Hd: Mat3 | null = useMemo(() => {
-    if (!cal || stageSize.w === 0) return null;
-    try {
-      return multiplyMat3(displayMatrix(stageSize.w, stageSize.h, mirror), homographyFromTaps(geometry, cal.taps));
-    } catch {
-      return null;
-    }
-  }, [cal, geometry, stageSize, mirror]);
+
+  // A new calibration (or turning tracking back on) restarts tracking from the next frame.
+  useEffect(() => {
+    keyframeReq.current++;
+  }, [cal, follow, geometry]);
 
   // ---------- beat navigation ----------
   const go = useCallback(
@@ -287,6 +304,8 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
   const recalibrate = useCallback(() => {
     // Works on the demo guitar too (not persisted there), so calibration can be tried without a webcam.
     if (phase !== 'play') return;
+    // Start the handles where the tracker last saw the fretboard, not where it was first calibrated.
+    setRecalTaps(liveTapsRef.current);
     setPhase('calibrate');
   }, [phase]);
 
@@ -325,6 +344,10 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
         case 'g':
         case 'G':
           setShowGrid((g) => !g);
+          break;
+        case 'f':
+        case 'F':
+          setFollow((v) => !v);
           break;
         case 'p':
         case 'P':
@@ -385,7 +408,7 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
   // ---------- render loop ----------
   const frame = useRef({
     phase,
-    Hd,
+    cal,
     geometry,
     index,
     mode,
@@ -393,12 +416,15 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
     showGrid,
     stageSize,
     mirror,
-    synthetic: !!synthetic,
+    synthetic,
+    follow,
+    sway,
+    source,
     playing,
     speed,
     next,
   });
-  frame.current = { phase, Hd, geometry, index, mode, autoAdvance, showGrid, stageSize, mirror, synthetic: !!synthetic, playing, speed, next };
+  frame.current = { phase, cal, geometry, index, mode, autoAdvance, showGrid, stageSize, mirror, synthetic, follow, sway, source, playing, speed, next };
 
   useEffect(() => {
     const canvas = canvasRef.current!;
@@ -414,6 +440,35 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
     let handShown = false;
     let raf = 0;
 
+    // Fretboard tracking state.
+    let guitar: SyntheticGuitar | null = null;
+    let swayT = 0; // the simulated guitar's own clock; it holds still while you calibrate
+    const board = new FretboardTracker();
+    let keyframeSeen = -1;
+    let liveTaps: Pt[] | null = null;
+    let status: 'off' | TrackStatus = 'off';
+    let lastTrackAt = -Infinity;
+    let handHulls: Pt[][] = []; // normalized, unmirrored video coords
+    const tapFilters = [0, 1, 2, 3].map(() => new PointFilter(4, 0.1));
+    const grabCanvas = document.createElement('canvas');
+    const grabCtx = grabCanvas.getContext('2d', { willReadFrequently: true })!;
+    const grab = (src: CanvasImageSource, sw: number, sh: number): Gray => {
+      const tw = TRACK_W;
+      const th = Math.round((TRACK_W * sh) / sw);
+      if (grabCanvas.width !== tw || grabCanvas.height !== th) {
+        grabCanvas.width = tw;
+        grabCanvas.height = th;
+      }
+      grabCtx.drawImage(src, 0, 0, tw, th);
+      return grayFromRGBA(grabCtx.getImageData(0, 0, tw, th).data, tw, th);
+    };
+    const setStatus = (s: 'off' | TrackStatus) => {
+      if (s !== status) {
+        status = s;
+        setTrackState(s);
+      }
+    };
+
     const loopFn = () => {
       raf = requestAnimationFrame(loopFn);
       const f = frame.current;
@@ -428,41 +483,117 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
-      if (f.phase !== 'play' || !f.Hd) return;
+
+      if (f.synthetic && !guitar && synthRef.current) guitar = new SyntheticGuitar(synthRef.current);
+      if (guitar) {
+        if (f.phase !== 'calibrate') swayT += dt;
+        guitar.draw(swayT, f.sway);
+      }
+      // Tracking keeps running during recalibration so cancelling picks up where it was.
+      if ((f.phase !== 'play' && f.phase !== 'calibrate') || !f.cal) return;
+
+      // ---- new frame? ----
+      const video = videoRef.current;
+      let fresh = false;
+      if (guitar) {
+        fresh = now - lastTrackAt >= TRACK_INTERVAL_MS;
+      } else if (video && video.readyState >= 2 && video.videoWidth && video.currentTime !== lastVideoTime) {
+        // A looping demo clip jumps back to its first frame, which is what its calibration describes.
+        if (f.source === 'demo' && video.currentTime < lastVideoTime - 0.5) keyframeReq.current++;
+        lastVideoTime = video.currentTime;
+        fresh = true;
+      }
+
+      // ---- hands (real video) ----
+      let hands: Pt[][] = [];
+      const t = trackerRef.current;
+      if (fresh && !guitar && t && video) {
+        hands = t.detect(video, now);
+        handHulls = hands.map((hand) => grownHull(hand, 1.25)).filter((hl) => hl.length >= 3);
+      }
+
+      // ---- fretboard ----
+      if (!f.follow) {
+        liveTaps = null;
+        setStatus('off');
+      } else if (fresh) {
+        lastTrackAt = now;
+        const src: CanvasImageSource | null = guitar ? guitar.canvas : video;
+        const sw = guitar ? SYNTH_W : (video?.videoWidth ?? 0);
+        const sh = guitar ? SYNTH_H : (video?.videoHeight ?? 0);
+        if (src && sw && sh) {
+          const gray = grab(src, sw, sh);
+          try {
+            if (keyframeReq.current !== keyframeSeen || !board.ready) {
+              keyframeSeen = keyframeReq.current;
+              // The built-in calibration describes the simulated guitar at rest; it may be mid-sway now.
+              const keyTaps = guitar && f.cal === SYNTHETIC_CALIBRATION ? syntheticTaps(swayT, f.sway) : f.cal.taps;
+              board.reset(gray, keyTaps, trackRegion(f.geometry, keyTaps), handHulls);
+              tapFilters.forEach((fl) => fl.reset());
+              liveTaps = keyTaps.map((p) => ({ ...p }));              setStatus('tracking');
+            } else {
+              const r = board.update(gray, handHulls);
+              // Smooth the corners in tracking pixels: steady when still, quick when the guitar moves.
+              liveTaps = r.taps.map((p, i) => {
+                const q = tapFilters[i].filter({ x: p.x * TRACK_W, y: p.y * TRACK_W }, now);
+                return { x: q.x / TRACK_W, y: q.y / TRACK_W };
+              });
+              setStatus(r.status);
+              if (import.meta.env.DEV) {
+                (window as unknown as { __dfTrack?: unknown }).__dfTrack = {
+                  taps: liveTaps,
+                  raw: r.taps,
+                  status: r.status,
+                  inliers: r.inliers,
+                  truth: guitar ? syntheticTaps(swayT, f.sway) : null,
+                };
+              }
+            }
+          } catch {
+            liveTaps = null;
+            setStatus('lost');
+          }
+        }
+      }
+      liveTapsRef.current = f.follow ? liveTaps : null;
+      if (f.phase !== 'play') return;
+
+      let Hd: Mat3;
+      try {
+        Hd = multiplyMat3(displayMatrix(w, h, f.mirror), homographyFromTaps(f.geometry, (f.follow && liveTaps) || f.cal.taps));
+      } catch {
+        return;
+      }
+      const lost = f.follow && status === 'lost';
 
       const songBeats = song.song.beats;
       // In play-along the lines lead to the NEXT beat and brighten as it approaches.
       const targetIdx = f.mode === 'play' ? Math.min(f.index + 1, songBeats.length - 1) : f.index;
       const shownIdx = f.index;
-      const model: OverlayModel = buildOverlay(songBeats[shownIdx], f.geometry, f.Hd, {
+      const model: OverlayModel = buildOverlay(songBeats[shownIdx], f.geometry, Hd, {
         nextBeats: songBeats.slice(shownIdx + 1, shownIdx + 3),
         viewport: { width: w, height: h },
       });
-      const targetModel = targetIdx === shownIdx ? model : buildOverlay(songBeats[targetIdx], f.geometry, f.Hd, { viewport: { width: w, height: h } });
+      const targetModel = targetIdx === shownIdx ? model : buildOverlay(songBeats[targetIdx], f.geometry, Hd, { viewport: { width: w, height: h } });
 
       // ---- fingertips ----
-      const video = videoRef.current;
-      const t = trackerRef.current;
       if (f.synthetic) {
         if (targetModel.targets.size) {
           const pts = [...targetModel.targets.values()];
           const c = { x: pts.reduce((a, p) => a + p.x, 0) / pts.length, y: pts.reduce((a, p) => a + p.y, 0) / pts.length };
           sim.setRest(c, targetModel.dotRadius * 2.2);
         } else if (model.dots.length === 0) {
-          sim.setRest(applyHomography(f.Hd, { x: fretX(2), y: 0 }), targetModel.dotRadius * 2.2);
+          sim.setRest(applyHomography(Hd, { x: fretX(2), y: 0 }), targetModel.dotRadius * 2.2);
         }
-        tips = sim.update(targetModel.targets, now, dt);
+        tips = sim.update(targetModel.targets, now, dt, targetIdx);
         lastHandAt = now;
-      } else if (t && video && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
-        lastVideoTime = video.currentTime;
-        const hands = t.detect(video, now).map((hand) =>
-          hand.map((p) => ({ x: (f.mirror ? 1 - p.x : p.x) * w, y: p.y * h })),
-        );
-        const quad = neckQuad(f.geometry, -0.06, fretX(15), 1.8).map((p) => applyHomography(f.Hd!, p));
-        const which = selectFrettingHand(hands, quad);
+      } else if (hands.length) {
+        const screenHands = hands.map((hand) => hand.map((p) => ({ x: (f.mirror ? 1 - p.x : p.x) * w, y: p.y * h })));
+        const quad = neckQuad(f.geometry, -0.06, fretX(15), 1.8).map((p) => applyHomography(Hd, p));
+        const which = selectFrettingHand(screenHands, quad);
         if (which >= 0) {
           lastHandAt = now;
-          const raw = fingertips(hands[which]);
+          const raw = fingertips(screenHands[which]);
           tips = new Map([...raw].map(([finger, p]) => [finger, filters.get(finger)!.filter(p, now)]));
         }
       }
@@ -489,7 +620,9 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
         if (hasArrived(tips.get(finger) ?? null, target, tol, DWELL_MS, now, st)) arrived.add(finger);
       }
 
-      if (f.showGrid) drawGrid(ctx, fretboardLines(f.geometry, f.Hd, 15));
+      // While the fretboard is lost the overlay stays at its last pose, dimmed, and nothing auto-advances.
+      ctx.globalAlpha = lost ? 0.35 : 1;
+      if (f.showGrid) drawGrid(ctx, fretboardLines(f.geometry, Hd, 15));
 
       let intensity = 1;
       if (f.mode === 'play' && f.playing) {
@@ -504,9 +637,10 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
         drawOverlay(ctx, model, null);
         if (handOk) drawOverlay(ctx, { ...targetModel, dots: [], opens: [], mutes: [], barre: undefined, chordLabel: undefined, edges: [], ghosts: [] }, { tips, arrived, intensity });
       }
+      ctx.globalAlpha = 1;
 
       // ---- auto-advance (step mode, finger-based wait) ----
-      if (f.mode === 'step' && f.autoAdvance && handOk) {
+      if (f.mode === 'step' && f.autoAdvance && handOk && !lost) {
         const shownFor = now - beatStartedAt.current;
         const need = targetModel.targets.size;
         if ((need > 0 && arrived.size === need && shownFor > MIN_BEAT_MS) || (need === 0 && shownFor > 1100)) {
@@ -599,7 +733,14 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
             muted
             onLoadedMetadata={onLoadedMetadata}
           />
-          {synthetic && <img className="stage-media" src={synthetic} alt="Simulated guitar neck" style={{ transform: mirror ? 'scaleX(-1)' : undefined }} />}
+          <canvas
+            ref={synthRef}
+            className="stage-media"
+            hidden={!synthetic}
+            role="img"
+            aria-label="Simulated guitar neck"
+            style={{ transform: mirror ? 'scaleX(-1)' : undefined }}
+          />
           <canvas ref={canvasRef} className="stage-canvas" />
 
           {phase === 'calibrate' && stageSize.w > 0 && (
@@ -608,7 +749,7 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
               height={stageSize.h}
               mirror={mirror}
               preset={preset}
-              initialTaps={cal?.taps}
+              initialTaps={recalTaps ?? cal?.taps}
               onPresetChange={setPreset}
               onSave={saveCal}
               onCancel={cal ? () => setPhase('play') : undefined}
@@ -648,6 +789,9 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
             <div className="stage-status">
               {current?.chordName && <span className="pill chord">{current.chordName}</span>}
               {current && <span className="pill">p{current.position ?? '–'}</span>}
+              {trackState === 'lost' && (
+                <span className="pill warn">Lost the fretboard: bring the guitar back to where it was, or press C to recalibrate.</span>
+              )}
               {trackerMsg && <span className="pill warn">{trackerMsg}</span>}
               {notice && <span className="pill info">{notice}</span>}
             </div>
@@ -720,6 +864,17 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
             <input type="checkbox" checked={showGrid} onChange={(e) => setShowGrid(e.target.checked)} />
             Grid
           </label>
+          <label className="check" title="Keep the overlay on the fretboard as the guitar moves (F)">
+            <input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} />
+            Follow guitar
+            {follow && trackState !== 'off' && <span className={`track-dot ${trackState}`} aria-label={trackState === 'lost' ? 'lost' : 'tracking'} />}
+          </label>
+          {synthetic && (
+            <label className="check" title="Sway the simulated guitar to show tracking">
+              <input type="checkbox" checked={sway} onChange={(e) => setSway(e.target.checked)} />
+              Move guitar
+            </label>
+          )}
           <button className="btn ghost" onClick={recalibrate} disabled={phase !== 'play'}>
             Recalibrate (C)
           </button>

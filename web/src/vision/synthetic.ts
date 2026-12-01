@@ -1,7 +1,8 @@
 // Simulated guitar view for demo mode when no recorded clip is available: a perspective
-// fretboard image drawn through the same geometry + homography the overlay uses, plus a
-// simulated fretting hand whose fingertips glide toward their targets. Graders can watch the
-// lines → arrival → auto-advance loop without a guitar or a webcam.
+// fretboard drawn through the same geometry + homography the overlay uses, gently swaying so
+// live fretboard tracking has something to follow, plus a simulated fretting hand whose
+// fingertips glide toward their targets. Graders can watch the lines → arrival → auto-advance
+// loop without a guitar or a webcam.
 import type { Finger, Pt } from '../core/types';
 import { fretX, homographyFromTaps, INLAY_FRETS, inlayPoint, makeGeometry, neckQuad, stringY, widthAt } from '../core/fretboard';
 import { applyHomography, scaleHomography } from '../core/homography';
@@ -22,7 +23,8 @@ export const SYNTHETIC_CALIBRATION: Calibration = {
   mirror: false,
 };
 
-export function renderSyntheticFretboard(cal: Calibration = SYNTHETIC_CALIBRATION): string {
+/** The guitar alone on a transparent canvas (SYNTH_W × SYNTH_H). */
+export function renderSyntheticFretboard(cal: Calibration = SYNTHETIC_CALIBRATION): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = SYNTH_W;
   canvas.height = SYNTH_H;
@@ -30,12 +32,6 @@ export function renderSyntheticFretboard(cal: Calibration = SYNTHETIC_CALIBRATIO
   const g = makeGeometry(cal.preset);
   const H = scaleHomography(homographyFromTaps(g, cal.taps), SYNTH_W, SYNTH_H);
   const P = (p: Pt) => applyHomography(H, p);
-
-  const bg = ctx.createLinearGradient(0, 0, 0, SYNTH_H);
-  bg.addColorStop(0, '#2a2622');
-  bg.addColorStop(1, '#14110f');
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, SYNTH_W, SYNTH_H);
 
   const poly = (pts: Pt[], fill: string) => {
     ctx.beginPath();
@@ -103,7 +99,62 @@ export function renderSyntheticFretboard(cal: Calibration = SYNTHETIC_CALIBRATIO
     ctx.lineTo(b.x, b.y);
     ctx.stroke();
   }
-  return canvas.toDataURL('image/jpeg', 0.9);
+  return canvas;
+}
+
+/** Sway of the simulated guitar at time t (ms): a similarity transform about the frame center. */
+export function syntheticSway(t: number): { theta: number; tx: number; ty: number; scale: number } {
+  return {
+    theta: 0.05 * Math.sin(t / 2900) + 0.015 * Math.sin(t / 830),
+    tx: 0.05 * SYNTH_W * Math.sin(t / 3700),
+    ty: 0.07 * SYNTH_H * Math.sin(t / 2300 + 1),
+    scale: 1 + 0.04 * Math.sin(t / 5100),
+  };
+}
+
+/** Where the calibration taps truly are at time t (for checking the tracker). */
+export function syntheticTaps(t: number, moving: boolean, cal: Calibration = SYNTHETIC_CALIBRATION): Pt[] {
+  if (!moving) return cal.taps.map((p) => ({ ...p }));
+  const { theta, tx, ty, scale } = syntheticSway(t);
+  const c = Math.cos(theta);
+  const s = Math.sin(theta);
+  return cal.taps.map((p) => {
+    const x = (p.x - 0.5) * SYNTH_W;
+    const y = (p.y - 0.5) * SYNTH_H;
+    return { x: (scale * (c * x - s * y) + tx) / SYNTH_W + 0.5, y: (scale * (s * x + c * y) + ty) / SYNTH_H + 0.5 };
+  });
+}
+
+/** Draws the (optionally swaying) simulated guitar into a stage canvas each frame. */
+export class SyntheticGuitar {
+  private base: HTMLCanvasElement;
+  constructor(
+    readonly canvas: HTMLCanvasElement,
+    cal: Calibration = SYNTHETIC_CALIBRATION,
+  ) {
+    canvas.width = SYNTH_W;
+    canvas.height = SYNTH_H;
+    this.base = renderSyntheticFretboard(cal);
+  }
+
+  draw(t: number, moving: boolean): void {
+    const ctx = this.canvas.getContext('2d')!;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const bg = ctx.createLinearGradient(0, 0, 0, SYNTH_H);
+    bg.addColorStop(0, '#2a2622');
+    bg.addColorStop(1, '#14110f');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, SYNTH_W, SYNTH_H);
+    if (moving) {
+      const { theta, tx, ty, scale } = syntheticSway(t);
+      ctx.translate(SYNTH_W / 2 + tx, SYNTH_H / 2 + ty);
+      ctx.rotate(theta);
+      ctx.scale(scale, scale);
+      ctx.translate(-SYNTH_W / 2, -SYNTH_H / 2);
+    }
+    ctx.drawImage(this.base, 0, 0);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+  }
 }
 
 /** Simulated fingertips (display px) that chase their targets with a human-ish lag. */
@@ -120,8 +171,9 @@ export class SimulatedHand {
     });
   }
 
-  update(targets: Map<Finger, Pt>, now: number, dtMs: number): Map<Finger, Pt> {
-    const key = [...targets.entries()].map(([f, p]) => `${f}:${p.x.toFixed(0)},${p.y.toFixed(0)}`).join('|');
+  /** `beatKey` identifies the shape being reached for (targets move with the guitar, so not their pixels). */
+  update(targets: Map<Finger, Pt>, now: number, dtMs: number, beatKey: string | number): Map<Finger, Pt> {
+    const key = `${beatKey}:${[...targets.keys()].join(',')}`;
     if (key !== this.lastTargetsKey) {
       this.lastTargetsKey = key;
       this.moveStartedAt = now;

@@ -91,6 +91,8 @@ input[type='range'] { accent-color: var(--accent); width: 140px; }
 .pill.chord { color: #fde68a; font-weight: 800; font-size: 0.95rem; }
 .pill.warn { color: #fcd34d; border-color: #6b5313; }
 .pill.info { color: #93c5fd; border-color: #1e3a8a; }
+.track-dot { display: inline-block; width: 0.55rem; height: 0.55rem; border-radius: 50%; margin-left: 0.35rem; background: var(--ok); vertical-align: middle; }
+.track-dot.lost { background: #f59e0b; }
 .pill.status-online { color: var(--ok); border-color: #14532d; }
 .pill.status-waking, .pill.status-checking { color: #fcd34d; }
 .pill.status-offline { color: var(--danger); }
