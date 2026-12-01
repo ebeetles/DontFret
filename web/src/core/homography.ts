@@ -128,3 +128,124 @@ export function multiplyMat3(A: Mat3, B: Mat3): Mat3 {
   }
   return out as Mat3;
 }
+
+/** Hartley normalization: centroid at the origin, mean distance √2. Returns T and T·pts. */
+function normalizePoints(pts: readonly Pt[]): { T: Mat3; out: Pt[] } {
+  const n = pts.length;
+  const cx = pts.reduce((s, p) => s + p.x, 0) / n;
+  const cy = pts.reduce((s, p) => s + p.y, 0) / n;
+  const d = pts.reduce((s, p) => s + Math.hypot(p.x - cx, p.y - cy), 0) / n;
+  const k = d > EPS ? Math.SQRT2 / d : 1;
+  return { T: [k, 0, -k * cx, 0, k, -k * cy, 0, 0, 1], out: pts.map((p) => ({ x: k * (p.x - cx), y: k * (p.y - cy) })) };
+}
+
+/**
+ * Least-squares homography from N ≥ 4 correspondences in any order (normalized DLT with
+ * h33 = 1, solved through the normal equations). Throws DegenerateQuadError if singular.
+ */
+export function fitHomography(src: readonly Pt[], dst: readonly Pt[]): Mat3 {
+  if (src.length < 4 || src.length !== dst.length) throw new DegenerateQuadError('Need at least 4 correspondences.');
+  const s = normalizePoints(src);
+  const d = normalizePoints(dst);
+  const AtA = Array.from({ length: 8 }, () => new Array<number>(8).fill(0));
+  const Atb = new Array<number>(8).fill(0);
+  const accumulate = (row: number[], rhs: number) => {
+    for (let i = 0; i < 8; i++) {
+      if (row[i] === 0) continue;
+      Atb[i] += row[i] * rhs;
+      for (let j = 0; j < 8; j++) AtA[i][j] += row[i] * row[j];
+    }
+  };
+  for (let i = 0; i < src.length; i++) {
+    const { x, y } = s.out[i];
+    const { x: u, y: v } = d.out[i];
+    accumulate([x, y, 1, 0, 0, 0, -u * x, -u * y], u);
+    accumulate([0, 0, 0, x, y, 1, -v * x, -v * y], v);
+  }
+  const h = solveLinear(AtA, Atb);
+  const Hn: Mat3 = [h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], 1];
+  const H = multiplyMat3(invertHomography(d.T), multiplyMat3(Hn, s.T));
+  return H.map((v) => v / H[8]) as Mat3;
+}
+
+export type RansacOptions = {
+  /** Max reprojection error (in dst units) for an inlier. */
+  threshold: number;
+  maxIterations?: number;
+  confidence?: number;
+  rng?: () => number;
+};
+
+export type RansacResult = { H: Mat3; inliers: boolean[]; count: number };
+
+function nearlyCollinear(a: Pt, b: Pt, c: Pt): boolean {
+  const area = Math.abs(cross(a, b, c));
+  const scale = Math.max(Math.hypot(b.x - a.x, b.y - a.y), Math.hypot(c.x - a.x, c.y - a.y));
+  return area < 0.01 * scale * scale;
+}
+
+/** RANSAC over 4-point samples, then a least-squares refit on the inliers. Null if nothing fits. */
+export function ransacHomography(src: readonly Pt[], dst: readonly Pt[], opts: RansacOptions): RansacResult | null {
+  const n = src.length;
+  if (n < 4 || n !== dst.length) return null;
+  const { threshold, maxIterations = 300, confidence = 0.995, rng = Math.random } = opts;
+  const t2 = threshold * threshold;
+  const mark = (H: Mat3) => {
+    const inl = new Array<boolean>(n);
+    let count = 0;
+    for (let i = 0; i < n; i++) {
+      const p = applyHomography(H, src[i]);
+      const e = (p.x - dst[i].x) ** 2 + (p.y - dst[i].y) ** 2;
+      inl[i] = e <= t2;
+      if (inl[i]) count++;
+    }
+    return { inl, count };
+  };
+
+  let best: RansacResult | null = null;
+  let needed = maxIterations;
+  for (let it = 0; it < needed && it < maxIterations; it++) {
+    const idx: number[] = [];
+    while (idx.length < 4) {
+      const k = Math.floor(rng() * n);
+      if (!idx.includes(k)) idx.push(k);
+    }
+    const s4 = idx.map((k) => src[k]);
+    const d4 = idx.map((k) => dst[k]);
+    let collinear = false;
+    for (let a = 0; a < 4 && !collinear; a++) {
+      const [p, q, r] = [0, 1, 2, 3].filter((k) => k !== a);
+      collinear = nearlyCollinear(s4[p], s4[q], s4[r]) || nearlyCollinear(d4[p], d4[q], d4[r]);
+    }
+    if (collinear) continue;
+    let H: Mat3;
+    try {
+      H = fitHomography(s4, d4);
+    } catch {
+      continue;
+    }
+    const { inl, count } = mark(H);
+    if (!best || count > best.count) {
+      best = { H, inliers: inl, count };
+      const w = count / n;
+      const denom = Math.log(1 - Math.pow(w, 4));
+      needed = denom < 0 ? Math.min(maxIterations, Math.ceil(Math.log(1 - confidence) / denom)) : maxIterations;
+    }
+  }
+  if (!best || best.count < 4) return null;
+
+  // Refit on the inliers (twice: the refit can pick up a few borderline points).
+  for (let pass = 0; pass < 2; pass++) {
+    const si = src.filter((_, i) => best!.inliers[i]);
+    const di = dst.filter((_, i) => best!.inliers[i]);
+    try {
+      const H = fitHomography(si, di);
+      const { inl, count } = mark(H);
+      if (count < best.count) break;
+      best = { H, inliers: inl, count };
+    } catch {
+      break;
+    }
+  }
+  return best;
+}
