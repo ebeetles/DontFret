@@ -21,11 +21,18 @@ import { Calibration, displayMatrix } from './Calibration';
 import { TabStrip, type TabStripHandle } from './TabStrip';
 import { drawGrid, drawOverlay } from './drawOverlay';
 import { ShortcutHelp } from './ShortcutHelp';
+import { expectationFor, NoteListener } from '../audio/listener';
+import { MicError, MicInput } from '../audio/micInput';
+import { SimulatedAudio } from '../audio/pluck';
+import { midiToName } from '../core/scoreAdapter';
 
 export type VideoSource = 'webcam' | 'demo';
 
 type Phase = 'camera-gate' | 'camera-error' | 'loading' | 'calibrate' | 'play';
 type Mode = 'step' | 'play';
+/** What moves step mode to the next beat. */
+type Advance = 'manual' | 'fingers' | 'sound';
+const ADVANCE_ORDER: Advance[] = ['manual', 'fingers', 'sound'];
 
 const NO_HAND_TIMEOUT_MS = 500;
 const DWELL_MS = 250;
@@ -69,7 +76,12 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
   const [mirror, setMirror] = useState(source === 'webcam' ? (cal?.mirror ?? true) : false);
   const [mode, setMode] = useState<Mode>('step');
   const [index, setIndex] = useState(0);
-  const [autoAdvance, setAutoAdvance] = useState(true);
+  const [advance, setAdvance] = useState<Advance>('fingers');
+  // Listening (advance = 'sound'): the mic on a webcam session, the simulated hand's plucks in demo.
+  const [mic, setMic] = useState<{ status: 'off' | 'starting' | 'on' | 'error'; message?: string }>({ status: 'off' });
+  const listenerRef = useRef<NoteListener | null>(null);
+  const simAudioRef = useRef<SimulatedAudio | null>(null);
+  const meterRef = useRef<HTMLSpanElement>(null);
   const [speed, setSpeed] = useState(100);
   const [loop, setLoop] = useState<{ a: number; b: number | null } | null>(null);
   const [showGrid, setShowGrid] = useState(false);
@@ -187,6 +199,45 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
     );
   }, [usesRealVideo, phase, tracker.status]);
   useEffect(() => () => trackerRef.current?.close(), []);
+
+  // Listening for the notes (advance = 'sound').
+  useEffect(() => {
+    if (advance !== 'sound') return;
+    let cancelled = false;
+    let input: MicInput | null = null;
+    if (source === 'demo') {
+      // No mic in the demo: the simulated hand strums what it frets, audibly, into the listener.
+      const sim = new SimulatedAudio(true);
+      simAudioRef.current = sim;
+      listenerRef.current = new NoteListener(sim.sampleRate);
+      setMic({ status: 'on' });
+    } else {
+      setMic({ status: 'starting' });
+      let listener: NoteListener | null = null;
+      MicInput.start((samples, t) => listener?.push(samples, t)).then(
+        (m) => {
+          if (cancelled) return m.stop();
+          input = m;
+          listener = new NoteListener(m.sampleRate);
+          listenerRef.current = listener;
+          setMic({ status: 'on' });
+        },
+        (e) => {
+          if (cancelled) return;
+          setMic({ status: 'error', message: e instanceof MicError ? e.message : String(e) });
+          setAdvance('fingers');
+        },
+      );
+    }
+    return () => {
+      cancelled = true;
+      input?.stop();
+      simAudioRef.current?.close();
+      simAudioRef.current = null;
+      listenerRef.current = null;
+      setMic((m) => (m.status === 'error' ? m : { status: 'off' }));
+    };
+  }, [advance, source]);
 
   // ---------- layout ----------
   // The stage keeps the video's aspect ratio and fits inside the available area.
@@ -355,7 +406,7 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
           break;
         case 'a':
         case 'A':
-          setAutoAdvance((a) => !a);
+          setAdvance((a) => ADVANCE_ORDER[(ADVANCE_ORDER.indexOf(a) + 1) % ADVANCE_ORDER.length]);
           break;
         case '[':
           setLoopPoint('a');
@@ -412,7 +463,7 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
     geometry,
     index,
     mode,
-    autoAdvance,
+    advance,
     showGrid,
     stageSize,
     mirror,
@@ -424,7 +475,7 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
     speed,
     next,
   });
-  frame.current = { phase, cal, geometry, index, mode, autoAdvance, showGrid, stageSize, mirror, synthetic, follow, sway, source, playing, speed, next };
+  frame.current = { phase, cal, geometry, index, mode, advance, showGrid, stageSize, mirror, synthetic, follow, sway, source, playing, speed, next };
 
   useEffect(() => {
     const canvas = canvasRef.current!;
@@ -443,6 +494,9 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
     // Fretboard tracking state.
     let guitar: SyntheticGuitar | null = null;
     let swayT = 0; // the simulated guitar's own clock; it holds still while you calibrate
+    // Listening state.
+    let pluckedBeat = -1; // demo: the beat the simulated hand last strummed
+    let heardAt = -Infinity;
     const board = new FretboardTracker();
     let keyframeSeen = -1;
     let liveTaps: Pt[] | null = null;
@@ -639,12 +693,46 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
       }
       ctx.globalAlpha = 1;
 
-      // ---- auto-advance (step mode, finger-based wait) ----
-      if (f.mode === 'step' && f.autoAdvance && handOk && !lost) {
+      // ---- listening ----
+      const listener = listenerRef.current;
+      const simAudio = simAudioRef.current;
+      if (listener && simAudio) {
+        // Demo: the room "sounds" in real time; the simulated hand strums once its fingers are down.
+        const need = targetModel.targets.size;
+        const shownFor = now - beatStartedAt.current;
+        if (f.mode === 'step' && pluckedBeat !== targetIdx && ((need > 0 && arrived.size === need && shownFor > MIN_BEAT_MS) || (need === 0 && shownFor > 700))) {
+          const e = expectationFor(songBeats[targetIdx], song.song.tuning);
+          if (e) simAudio.play(e.midis);
+          pluckedBeat = targetIdx;
+        }
+        listener.push(simAudio.read(Math.min(12000, Math.round((dt / 1000) * simAudio.sampleRate))), now);
+      }
+      if (listener && meterRef.current) {
+        const pct = Math.max(0, Math.min(100, ((listener.level + 60) / 60) * 100));
+        meterRef.current.style.width = `${pct}%`;
+      }
+      // A green edge flash when the note is heard.
+      if (now - heardAt < 350) {
+        ctx.strokeStyle = `rgba(74, 222, 128, ${1 - (now - heardAt) / 350})`;
+        ctx.lineWidth = 6;
+        ctx.strokeRect(3, 3, w - 6, h - 6);
+      }
+
+      // ---- auto-advance (step mode) ----
+      if (f.mode === 'step' && f.advance === 'fingers' && handOk && !lost) {
         const shownFor = now - beatStartedAt.current;
         const need = targetModel.targets.size;
         if ((need > 0 && arrived.size === need && shownFor > MIN_BEAT_MS) || (need === 0 && shownFor > 1100)) {
           beatStartedAt.current = now; // guard against double-advance before React re-renders
+          f.next();
+        }
+      } else if (f.mode === 'step' && f.advance === 'sound' && listener) {
+        // Only an actual pluck of the right note/chord moves on: fingers hovering in place don't.
+        const e = expectationFor(songBeats[f.index], song.song.tuning);
+        const ok = e ? listener.take(e, beatStartedAt.current - 250) !== null : now - beatStartedAt.current > 1100;
+        if (ok) {
+          heardAt = now;
+          beatStartedAt.current = now;
           f.next();
         }
       }
@@ -665,6 +753,13 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
   }, [preset, mirror, cal, source]);
 
   const current = beats[index];
+  const listenLabel = useMemo(() => {
+    const e = expectationFor(current, song.song.tuning);
+    if (!e) return null;
+    if (e.percussive) return 'the muted strum';
+    if (current?.chordName) return current.chordName;
+    return e.midis.map((m) => midiToName(m)).join(' ');
+  }, [current, song]);
   const trackerMsg =
     phase !== 'play'
       ? null
@@ -793,6 +888,11 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
                 <span className="pill warn">Lost the fretboard: bring the guitar back to where it was, or press C to recalibrate.</span>
               )}
               {trackerMsg && <span className="pill warn">{trackerMsg}</span>}
+              {advance === 'sound' && mode === 'step' && mic.status === 'on' && listenLabel && (
+                <span className="pill listen">🎤 Play {listenLabel}</span>
+              )}
+              {mic.status === 'starting' && <span className="pill info">Starting the microphone…</span>}
+              {mic.status === 'error' && <span className="pill warn">{mic.message}</span>}
               {notice && <span className="pill info">{notice}</span>}
             </div>
           )}
@@ -824,10 +924,19 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
             <button className="btn" onClick={next} aria-label="Next beat">
               ▶
             </button>
-            <label className="check">
-              <input type="checkbox" checked={autoAdvance} onChange={(e) => setAutoAdvance(e.target.checked)} />
-              Advance when fingers arrive
+            <label className="field inline" title="What moves to the next beat (A)">
+              Advance
+              <select value={advance} onChange={(e) => setAdvance(e.target.value as Advance)}>
+                <option value="manual">Manually (Space)</option>
+                <option value="fingers">When fingers arrive</option>
+                <option value="sound">When I play it</option>
+              </select>
             </label>
+            {advance === 'sound' && mic.status === 'on' && (
+              <span className="meter" title="Input level" aria-hidden>
+                <span ref={meterRef} />
+              </span>
+            )}
           </div>
         ) : (
           <div className="row">

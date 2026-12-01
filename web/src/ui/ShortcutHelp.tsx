@@ -5,7 +5,7 @@ const SHORTCUTS: [string, string][] = [
   ['Space', 'Next beat (step) · play / pause (play-along)'],
   ['→ / ←', 'Next / previous beat'],
   ['P', 'Switch step ↔ play-along'],
-  ['A', 'Toggle advance-when-fingers-arrive'],
+  ['A', 'Advance: manually → when fingers arrive → when I play it'],
   ['[ / ]', 'Set loop start / end at the current beat'],
   ['\\', 'Clear the loop'],
   ['C', 'Recalibrate the fretboard'],
