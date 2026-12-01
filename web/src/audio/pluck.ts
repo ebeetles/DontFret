@@ -35,6 +35,9 @@ export function pluck(midi: number, sampleRate: number, durationS: number, seed 
     buf[idx] = y;
     idx = next;
   }
+  // Fade the tail: a real string never stops dead, and a hard cut sounds like a new pluck.
+  const fade = Math.min(out.length, Math.round(0.03 * sampleRate));
+  for (let i = 0; i < fade; i++) out[out.length - 1 - i] *= i / fade;
   return out;
 }
 

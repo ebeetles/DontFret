@@ -160,7 +160,10 @@ const DEFAULT_OPTS: ListenerOptions = { hop: 1024, pitchSize: 8192, onsetSize: 2
 /** How long after an onset its sound is checked (ms). */
 const MATCH_FROM_MS = 80;
 const MATCH_UNTIL_MS = 380;
-const MIN_ONSET_GAP_MS = 120;
+/** Two plucks closer than this are one (a note's attack can flicker for ~150 ms in a room). */
+const MIN_ONSET_GAP_MS = 200;
+/** The first moments of a stream (mic or filter start-up) look like a burst of sound. */
+const WARMUP_MS = 200;
 
 export class NoteListener {
   readonly sampleRate: number;
@@ -175,6 +178,7 @@ export class NoteListener {
   private lastUsedT = -Infinity;
   /** Re-armed once the flux falls back after an onset, so one strum's staggered strings count once. */
   private armed = true;
+  private startT: number | null = null;
   /** Level of the latest hop, dBFS. */
   level = -Infinity;
 
@@ -186,6 +190,7 @@ export class NoteListener {
 
   /** Feed mono samples; `endTimeMs` is when the last sample was captured (performance.now() clock). */
   push(samples: Float32Array, endTimeMs: number): void {
+    this.startT ??= endTimeMs - (samples.length / this.sampleRate) * 1000;
     const len = this.ring.length;
     for (let i = 0; i < samples.length; i++) {
       this.ring[this.written % len] = samples[i];
@@ -295,8 +300,9 @@ export class NoteListener {
       return;
     }
     if (!(cur.v > before && cur.v >= after)) return;
-    // A pluck adds energy; a string being damped (a sudden stop) only takes it away.
-    if (cur.rms < this.flux[n - 3].rms) return;
+    // No "loudness must go up" test: a softer note played over strings still ringing barely
+    // changes the total level, yet its burst of new partials is plain in the flux.
+    if (cur.t - (this.startT ?? 0) < WARMUP_MS) return;
     if (cur.v < threshold || 20 * Math.log10(cur.rms + 1e-12) < -55) return;
     const last = this.onsets[this.onsets.length - 1];
     if (last && cur.t - last.t < MIN_ONSET_GAP_MS) return;
