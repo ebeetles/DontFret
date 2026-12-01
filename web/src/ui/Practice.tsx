@@ -705,7 +705,9 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
           if (e) simAudio.play(e.midis);
           pluckedBeat = targetIdx;
         }
-        listener.push(simAudio.read(Math.min(12000, Math.round((dt / 1000) * simAudio.sampleRate))), now);
+        // Feed exactly the elapsed time so the listener's clock stays true even in a slow or
+        // background tab (capped so a tab waking from sleep doesn't allocate minutes of audio).
+        listener.push(simAudio.read(Math.round((Math.min(dt, 2000) / 1000) * simAudio.sampleRate)), now);
       }
       if (listener && meterRef.current) {
         const pct = Math.max(0, Math.min(100, ((listener.level + 60) / 60) * 100));
