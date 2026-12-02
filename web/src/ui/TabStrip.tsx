@@ -45,6 +45,8 @@ export const TabStrip = forwardRef<TabStripHandle, Props>(function TabStrip(
         layoutMode: alphaTab.LayoutMode.Horizontal,
         staveProfile: alphaTab.StaveProfile.Tab,
         scale: 0.95,
+        // [left/right, top/bottom]: the default 35px above and below wastes strip height.
+        padding: [35, 8],
       },
       player: {
         playerMode: alphaTab.PlayerMode.EnabledSynthesizer,
