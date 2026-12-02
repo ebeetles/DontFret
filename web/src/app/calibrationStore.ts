@@ -17,6 +17,13 @@ export function parseCalibration(data: unknown): Calibration | null {
   return { taps: c.taps, preset, mirror: c.mirror };
 }
 
+/** The demo clip's strum times (seconds into the clip, one per beat, in order), if listed. */
+export function parseStrums(data: unknown): number[] | null {
+  const s = (data as { strums?: unknown } | null)?.strums;
+  if (!Array.isArray(s) || !s.length || !s.every((t) => typeof t === 'number' && t >= 0)) return null;
+  return [...s].sort((a, b) => a - b);
+}
+
 export function loadCalibration(): Calibration | null {
   try {
     const raw = localStorage.getItem(KEY);

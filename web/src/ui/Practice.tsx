@@ -13,7 +13,7 @@ import { HandTracker, HandTrackerError } from '../vision/handTracker';
 import { FretboardTracker, grownHull, type TrackStatus } from '../vision/fretboardTracker';
 import { grayFromRGBA, type Gray } from '../vision/opticalFlow';
 import { SimulatedHand, SyntheticGuitar, syntheticTaps, SYNTHETIC_CALIBRATION, SYNTH_H, SYNTH_W } from '../vision/synthetic';
-import { loadCalibration, parseCalibration, saveCalibration, type Calibration as Cal } from '../app/calibrationStore';
+import { loadCalibration, parseCalibration, parseStrums, saveCalibration, type Calibration as Cal } from '../app/calibrationStore';
 import { summaryText, switchTrack, type LoadedSong } from '../app/songLoader';
 import type { LoadedShapes } from '../app/chordShapes';
 import { logSession } from '../api/client';
@@ -78,11 +78,14 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
   const [index, setIndex] = useState(0);
   const [advance, setAdvance] = useState<Advance>('fingers');
   // Listening (advance = 'sound'): the mic on a webcam session, the simulated hand's plucks in demo.
+  // The recorded demo clip follows its own strums instead (see clipStrums).
   const [mic, setMic] = useState<{ status: 'off' | 'starting' | 'on' | 'error'; message?: string }>({ status: 'off' });
   const listenerRef = useRef<NoteListener | null>(null);
   const simAudioRef = useRef<SimulatedAudio | null>(null);
   const meterRef = useRef<HTMLSpanElement>(null);
   const [speed, setSpeed] = useState(100);
+  /** Recorded demo: when each beat is strummed in the clip (s). */
+  const [clipStrums, setClipStrums] = useState<number[] | null>(null);
   const [loop, setLoop] = useState<{ a: number; b: number | null } | null>(null);
   const [showGrid, setShowGrid] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -153,10 +156,15 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
     let cancelled = false;
     (async () => {
       let clipCal: Cal | null = null;
+      let strums: number[] | null = null;
       try {
         const [calRes, clipRes] = await Promise.all([fetch('/demo/calibration.json'), fetch('/demo/demo.mp4', { method: 'HEAD' })]);
         const isVideo = clipRes.ok && (clipRes.headers.get('content-type') ?? '').startsWith('video/');
-        if (calRes.ok && isVideo) clipCal = parseCalibration(await calRes.json().catch(() => null));
+        if (calRes.ok && isVideo) {
+          const raw: unknown = await calRes.json().catch(() => null);
+          clipCal = parseCalibration(raw);
+          strums = parseStrums(raw);
+        }
       } catch {
         clipCal = null;
       }
@@ -168,8 +176,20 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
         const v = videoRef.current!;
         v.src = '/demo/demo.mp4';
         v.loop = true;
-        v.muted = true;
-        await v.play().catch(() => undefined);
+        if (strums) {
+          // Follow the recording's strums by default, with its sound on (muted if the browser
+          // won't autoplay sound).
+          setClipStrums(strums);
+          setAdvance('sound');
+          v.muted = false;
+          await v.play().catch(() => {
+            v.muted = true;
+            return v.play().catch(() => undefined);
+          });
+        } else {
+          v.muted = true;
+          await v.play().catch(() => undefined);
+        }
       } else {
         setSynthetic(true);
         setVideoSize({ w: SYNTH_W, h: SYNTH_H });
@@ -205,7 +225,10 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
     if (advance !== 'sound') return;
     let cancelled = false;
     let input: MicInput | null = null;
-    if (source === 'demo') {
+    if (clipStrums) {
+      // The recorded demo follows the clip's own strums; nothing to listen to.
+      setMic({ status: 'on' });
+    } else if (source === 'demo') {
       // No mic in the demo: the simulated hand strums what it frets, audibly, into the listener.
       const sim = new SimulatedAudio(true);
       simAudioRef.current = sim;
@@ -237,7 +260,7 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
       listenerRef.current = null;
       setMic((m) => (m.status === 'error' ? m : { status: 'off' }));
     };
-  }, [advance, source]);
+  }, [advance, source, clipStrums]);
 
   // ---------- layout ----------
   // The stage keeps the video's aspect ratio and fits inside the available area.
@@ -474,8 +497,10 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
     playing,
     speed,
     next,
+    go,
+    clipStrums,
   });
-  frame.current = { phase, cal, geometry, index, mode, advance, showGrid, stageSize, mirror, synthetic, follow, sway, source, playing, speed, next };
+  frame.current = { phase, cal, geometry, index, mode, advance, showGrid, stageSize, mirror, synthetic, follow, sway, source, playing, speed, next, go, clipStrums };
 
   useEffect(() => {
     const canvas = canvasRef.current!;
@@ -496,6 +521,7 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
     let swayT = 0; // the simulated guitar's own clock; it holds still while you calibrate
     // Listening state.
     let pluckedBeat = -1; // demo: the beat the simulated hand last strummed
+    let strumBeat = 0; // recorded demo: the beat its strums have reached
     let heardAt = -Infinity;
     const board = new FretboardTracker();
     let keyframeSeen = -1;
@@ -728,6 +754,17 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
           beatStartedAt.current = now; // guard against double-advance before React re-renders
           f.next();
         }
+      } else if (f.mode === 'step' && f.advance === 'sound' && f.clipStrums && video) {
+        // Recorded demo: each strum in the clip plays the current beat. Our listener can't
+        // reliably hear a quiet recording (an unplugged electric through a phone mic), so the
+        // strum times come with the clip. Starts over when the clip loops.
+        const k = Math.min(songBeats.length - 1, f.clipStrums.filter((s) => s <= video.currentTime).length);
+        if (k !== strumBeat) {
+          if (k > strumBeat) heardAt = now;
+          strumBeat = k;
+          beatStartedAt.current = now;
+          f.go(k);
+        }
       } else if (f.mode === 'step' && f.advance === 'sound' && listener) {
         // Only an actual pluck of the right note/chord moves on: fingers hovering in place don't.
         const e = expectationFor(songBeats[f.index], song.song.tuning);
@@ -892,7 +929,9 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
               )}
               {trackerMsg && <span className="pill warn">{trackerMsg}</span>}
               {advance === 'sound' && mode === 'step' && mic.status === 'on' && listenLabel && (
-                <span className="pill listen">Listening for {listenLabel}</span>
+                <span className="pill listen">
+                  {clipStrums ? 'Next strum' : 'Listening for'} {listenLabel}
+                </span>
               )}
               {mic.status === 'starting' && <span className="pill info">Starting the microphone…</span>}
               {mic.status === 'error' && <span className="pill warn">{mic.message}</span>}
@@ -935,7 +974,7 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
                 <option value="sound">When I play it</option>
               </select>
             </label>
-            {advance === 'sound' && mic.status === 'on' && (
+            {advance === 'sound' && mic.status === 'on' && !clipStrums && (
               <span className="meter" title="Input level" aria-hidden>
                 <span ref={meterRef} />
               </span>

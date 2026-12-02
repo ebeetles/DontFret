@@ -16,9 +16,14 @@ Demo mode looks for two files here:
   ],
   "preset": "acoustic",
   "mirror": false,
-  "song": "ode-to-joy"
+  "song": "ode-to-joy",
+  "strums": [2.96, 5.15, 7.6]
 }
 ```
+
+`strums` (optional) lists when each beat of the song is played in the clip, in seconds. With it,
+the demo starts on "When I play it" and steps through the tab at those moments, with the clip's
+sound on, starting over each loop.
 
 Tap order: nut low-E edge, nut high-E edge, 12th-fret low-E edge, 12th-fret high-E edge.
 The taps must describe the clip's **first frame**: live fretboard tracking starts from that frame
