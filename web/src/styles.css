@@ -126,7 +126,8 @@ input[type='range'] { accent-color: var(--accent); width: 140px; }
 .practice-title { flex: 1; min-width: 0; }
 .practice-title h1 { font-size: 1.05rem; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-.tabstrip { position: relative; height: 150px; flex: none; overflow-x: auto; overflow-y: hidden; background: #f7f3ec; color: #111; border-bottom: 1px solid var(--line); }
+/* Grows to fit the rendered tab (effects like P.M., bends and chord names stack above the staff), up to a limit. */
+.tabstrip { position: relative; min-height: 150px; max-height: 40vh; flex: none; overflow: auto; background: #f7f3ec; color: #111; border-bottom: 1px solid var(--line); }
 .tabstrip .at-cursor-bar { background: rgba(245, 158, 11, 0.18); }
 .tabstrip .at-cursor-beat { background: rgba(217, 119, 6, 0.75); width: 3px; }
 .tabstrip .at-highlight * { fill: #b45309; stroke: #b45309; }

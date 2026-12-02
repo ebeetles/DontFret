@@ -31,6 +31,15 @@ for (const s of index) {
   writeFileSync(join(out, `${s.slug}.gp`), new alphaTab.exporter.Gp7Exporter().export(score, new alphaTab.Settings()));
 }
 
+// Palm mutes, chord names, slides, hammer-ons, harmonics, vibrato and bends: markings above and
+// below the staff that the tab strip has to make room for.
+const effects = scoreFromTex(`\\title "Effects check" \\tempo 90 .
+:8 5.6{pm}.4{ch "G5"} 5.5{pm} 5.6{pm} 5.5{pm} 4.4{sl} 6.4 5.3{sl} 7.3 |
+7.5{ch "D5"} 7.4 5.6 8.2 7.2 5.2 5.6 7.3 |
+5.6{ch "G5"} 4.3{h} 6.3 7.3 6.3 r r r |
+:4 6.3{ah v ch "A5"} 19.2{v} 17.2{b (0 4)} 15.1{b (0 4 4 0) v} |`);
+writeFileSync(join(out, 'effects-check.gp'), new alphaTab.exporter.Gp7Exporter().export(effects, new alphaTab.Settings()));
+
 // Should be refused: notes but no string/fret data (a piano-style part).
 writeFileSync(
   join(out, 'reject-no-tab.musicxml'),
