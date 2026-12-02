@@ -59,6 +59,31 @@ chord shapes once (the schema is created automatically on first run):
 npm run seed -w server
 ```
 
+#### Local database (uploaded songs survive restarts)
+
+A project-only Postgres in `server/.pgdata` (git-ignored) on port 5433, passwordless and
+localhost-only, so it doesn't touch any other Postgres on the machine. Needs the Postgres
+command-line tools (`brew install postgresql@16`). One-time setup:
+
+```bash
+npm run db:start -w server
+```
+
+```bash
+printf 'DATABASE_URL=postgres://dontfret@localhost:5433/dontfret\n' > server/.env
+```
+
+```bash
+printf 'VITE_API_URL=http://localhost:8790\n' > web/.env.local
+```
+
+```bash
+npm run seed -w server
+```
+
+Then each time, in separate terminals: `npm run db:start -w server` (after a reboot),
+`npm run dev:server`, and `npm run dev`. Stop the database with `npm run db:stop -w server`.
+
 ### Checks (same as CI)
 
 ```bash

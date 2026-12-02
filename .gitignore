@@ -8,3 +8,4 @@ dist/
 coverage/
 .vite/
 web/public/alphatab/
+server/.pgdata/
