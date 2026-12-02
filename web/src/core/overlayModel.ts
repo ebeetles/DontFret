@@ -1,6 +1,6 @@
 // Fingered beat + fretboard geometry + H → screen-space draw instructions (SPEC §4.8).
 import type { Beat, Finger, Pt } from './types';
-import { MUTE_X, OPEN_X, fretX, pressPoint, stringY, widthAt, type FretboardGeometry } from './fretboard';
+import { MUTE_X, OPEN_X, backPoint, fretX, pressPoint, stringY, widthAt, type FretboardGeometry } from './fretboard';
 import { applyHomography, type Mat3 } from './homography';
 
 export const FINGER_COLORS: Record<Finger, string> = {
@@ -24,6 +24,8 @@ export type OverlayModel = {
   mutes: Marker[];
   /** Where each finger needs to go for this beat (barre finger → the bar's midpoint). */
   targets: Map<Finger, Pt>;
+  /** Where each finger may land and still count: back of its fret → its dot (barre → the whole bar). */
+  zones: Map<Finger, [Pt, Pt]>;
   ghosts: Ghost[];
   chordLabel?: { p: Pt; text: string };
   edges: EdgeIndicator[];
@@ -76,6 +78,7 @@ export function buildOverlay(beat: Beat | undefined, g: FretboardGeometry, H: Ma
     opens: [],
     mutes: [],
     targets: new Map(),
+    zones: new Map(),
     ghosts: [],
     edges: [],
     fretWidthPx: 0,
@@ -110,7 +113,10 @@ export function buildOverlay(beat: Beat | undefined, g: FretboardGeometry, H: Ma
       offscreen: c.offscreen,
     });
     if (c.offscreen) model.edges.push({ p: c.p, angle: c.angle, fret: n.fret });
-    if (n.finger && !model.targets.has(n.finger)) model.targets.set(n.finger, c.p);
+    if (n.finger && !model.targets.has(n.finger)) {
+      model.targets.set(n.finger, c.p);
+      model.zones.set(n.finger, [P(backPoint(g, n.string, n.fret)), c.p]);
+    }
   }
 
   if (barre) {
@@ -118,6 +124,7 @@ export function buildOverlay(beat: Beat | undefined, g: FretboardGeometry, H: Ma
     const b = P(pressPoint(g, barre.toString, barre.fret));
     model.barre = { a, b, finger: barre.finger, color: FINGER_COLORS[barre.finger], thickness: model.dotRadius * 1.5 };
     model.targets.set(barre.finger, { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+    model.zones.set(barre.finger, [a, b]);
   }
 
   if (beat.chordName) {

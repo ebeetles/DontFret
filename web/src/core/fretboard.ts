@@ -67,6 +67,16 @@ export function pressPoint(g: FretboardGeometry, s: StringNum | number, fret: nu
 }
 
 /**
+ * The back of fret n's space on string s, just ahead of fret n−1. A finger anywhere from here
+ * to the press point still frets the note; crowded shapes (A, D) push some fingers back here.
+ */
+export function backPoint(g: FretboardGeometry, s: StringNum | number, fret: number): Pt {
+  const a = fretX(fret - 1);
+  const x = a + 0.15 * (fretX(fret) - a);
+  return { x, y: stringY(g, s, x) };
+}
+
+/**
  * Calibration corners in plane coordinates, in tap order:
  * nut low-E edge, nut high-E edge, 12th low-E edge, 12th high-E edge.
  */

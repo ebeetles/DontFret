@@ -671,7 +671,7 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
       for (const [finger, target] of targetModel.targets) {
         let st = arrival.get(finger);
         if (!st) arrival.set(finger, (st = newArrivalState()));
-        if (hasArrived(tips.get(finger) ?? null, target, tol, DWELL_MS, now, st)) arrived.add(finger);
+        if (hasArrived(tips.get(finger) ?? null, targetModel.zones.get(finger) ?? target, tol, DWELL_MS, now, st)) arrived.add(finger);
       }
 
       // While the fretboard is lost the overlay stays at its last pose, dimmed, and nothing auto-advances.

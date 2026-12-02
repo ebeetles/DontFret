@@ -36,6 +36,13 @@ describe('overlayModel', () => {
     const mid = m.targets.get(1)!;
     expect(mid.x).toBeCloseTo((m.barre!.a.x + m.barre!.b.x) / 2, 9);
   });
+  it('zones: back of the fret to the dot, and the whole bar for a barre', () => {
+    const [back, dot] = m.zones.get(2)!;
+    expect(dot).toEqual(m.targets.get(2));
+    // Behind the dot (toward the nut, left on this screen) but still past fret 1.
+    expect(back.x).toBeLessThan(dot.x);
+    expect(m.zones.get(1)).toEqual([m.barre!.a, m.barre!.b]);
+  });
   it('ghosts the next beat and labels the chord', () => {
     expect(m.ghosts).toHaveLength(1);
     expect(m.ghosts[0].opacity).toBeLessThan(1);
@@ -63,6 +70,13 @@ describe('arrival', () => {
     hasArrived({ x: 140, y: 100 }, target, 10, 200, 100, s); // left the radius
     expect(hasArrived({ x: 100, y: 100 }, target, 10, 200, 250, s)).toBe(false);
     expect(hasArrived(null, target, 10, 200, 300, s)).toBe(false);
+  });
+  it('a zone counts anywhere along it, not just at its end', () => {
+    const zone = [{ x: 60, y: 100 }, target] as const;
+    const s = newArrivalState();
+    hasArrived({ x: 65, y: 104 }, zone, 10, 200, 0, s);
+    expect(hasArrived({ x: 66, y: 103 }, zone, 10, 200, 210, s)).toBe(true);
+    expect(hasArrived({ x: 45, y: 100 }, zone, 10, 200, 300, newArrivalState())).toBe(false);
   });
   it('tolerance scales with fret width', () => {
     expect(toleranceFromFretWidth(80)).toBeGreaterThan(toleranceFromFretWidth(30));

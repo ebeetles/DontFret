@@ -8,19 +8,30 @@ export function newArrivalState(): ArrivalState {
   return { enteredAt: null };
 }
 
+/** Distance from p to the segment a–b. */
+function distToSegment(p: Pt, a: Pt, b: Pt): number {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2)) : 0;
+  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+}
+
 /**
  * Feeds one sample (fingertip may be null when the hand is lost) and returns whether the
- * finger has arrived. Mutates `state`.
+ * finger has arrived. `target` is a point or a zone (segment) the fingertip may be anywhere
+ * along. Mutates `state`.
  */
 export function hasArrived(
   fingertip: Pt | null,
-  target: Pt,
+  target: Pt | readonly [Pt, Pt],
   tolPx: number,
   dwellMs: number,
   now: number,
   state: ArrivalState,
 ): boolean {
-  const inside = !!fingertip && Math.hypot(fingertip.x - target.x, fingertip.y - target.y) <= tolPx;
+  const [a, b] = Array.isArray(target) ? target : [target as Pt, target as Pt];
+  const inside = !!fingertip && distToSegment(fingertip, a, b) <= tolPx;
   if (!inside) {
     state.enteredAt = null;
     return false;
