@@ -4,6 +4,7 @@ import type { ServerStatus, SongMeta, Progress } from '../api/client';
 import { backendConfigured, deleteSong, getProgress, listSongs } from '../api/client';
 import type { LoadedShapes } from '../app/chordShapes';
 import { ACCEPTED_EXTENSIONS, fetchBundledIndex, MAX_FILE_BYTES, type BundledSong } from '../app/songLoader';
+import { HeroFretboard } from './HeroFretboard';
 import type { VideoSource } from './Practice';
 
 type Props = {
@@ -19,11 +20,11 @@ type Props = {
 };
 
 const STATUS_TEXT: Record<ServerStatus, string> = {
-  disabled: 'Offline mode: bundled songs only',
-  checking: 'Connecting to the server…',
-  waking: 'Waking up the server… (free hosting sleeps; ~30–60 s)',
+  disabled: 'Offline mode',
+  checking: 'Connecting…',
+  waking: 'Waking the server (up to a minute)',
   online: 'Server online',
-  offline: 'Server unreachable: bundled songs and chords still work',
+  offline: "Can't reach the server",
 };
 
 export function Home({ serverStatus, shapes, busy, onOpenBundled, onOpenMine, onUpload, onPaste, onDemo, refreshKey }: Props) {
@@ -69,48 +70,60 @@ export function Home({ serverStatus, shapes, busy, onOpenBundled, onOpenMine, on
     }
   }
 
+  const statusLabel = STATUS_TEXT[serverStatus];
+  const chordLabel =
+    shapes.source === 'bundled' ? `Built-in set of ${shapes.count} chord shapes` : `${shapes.count.toLocaleString()} chord shapes${shapes.source === 'cache' ? ' (cached)' : ''}`;
+
   return (
     <div className="home">
+      <header className="topbar">
+        <span className="wordmark">Don't Fret</span>
+        <div className="topbar-status" aria-live="polite">
+          <span className={`status status-${serverStatus}`}>{statusLabel}</span>
+          <span className="status-sep" aria-hidden>
+            ·
+          </span>
+          <span>{chordLabel}</span>
+        </div>
+      </header>
+
       <section className="hero">
         <div className="hero-text">
-          <h1>
-            Don't <span className="accent">Fret</span>
-          </h1>
+          <h1>Connect the lines.</h1>
           <p className="tagline">
             Point your laptop camera at your guitar. The next notes appear right on your fretboard, with a line from each
-            fingertip to where it goes next. The first time through a song, all you do is connect the lines.
+            fingertip to where it goes next. The first time through a song, all you do is follow them.
           </p>
           <div className="row">
             <button className="btn primary big" onClick={onDemo} disabled={!!busy}>
-              ▶ Watch the demo
+              Watch the demo
             </button>
-            <a className="btn ghost big" href="#library">
+            <a className="btn big" href="#library">
               Pick a song
             </a>
           </div>
-          <p className="muted small">No guitar handy? The demo runs the same pipeline on a recorded (or simulated) guitar.</p>
+          <p className="hint">No guitar handy? The demo runs on a simulated guitar and hand.</p>
         </div>
-        <FingerLegend />
+        <HeroFretboard />
       </section>
 
-      <div className="status-row">
-        <span className={`pill status-${serverStatus}`}>{STATUS_TEXT[serverStatus]}</span>
-        <span className="pill">
-          Chord index:{' '}
-          {shapes.source === 'bundled' ? `built-in set of ${shapes.count} shapes` : `${shapes.count.toLocaleString()} shapes${shapes.source === 'cache' ? ' (cached)' : ''}`}
-        </span>
-        {busy && <span className="pill info">{busy}</span>}
-      </div>
+      <ul className="finger-key" aria-label="Finger colours">
+        <li className="f1">Index</li>
+        <li className="f2">Middle</li>
+        <li className="f3">Ring</li>
+        <li className="f4">Pinky</li>
+        <li className="finger-key-note">Every colour on screen is a finger.</li>
+      </ul>
 
       <section id="library" className="library">
         <div className="library-head">
-          <h2>Library</h2>
+          <h2>Songs</h2>
           <div className="row">
             <button className="btn" onClick={() => fileRef.current?.click()} disabled={!!busy}>
-              Upload Guitar Pro / MusicXML
+              Upload a file
             </button>
             <button className="btn" onClick={() => setPasteOpen(true)} disabled={!!busy}>
-              Paste ASCII tab
+              Paste a tab
             </button>
             <input
               ref={fileRef}
@@ -125,25 +138,31 @@ export function Home({ serverStatus, shapes, busy, onOpenBundled, onOpenMine, on
             />
           </div>
         </div>
-        <p className="muted small">
-          Files up to {MAX_FILE_BYTES / 1024 / 1024} MB: .gp3 .gp4 .gp5 .gpx .gp .musicxml .xml .mxl
-          {serverStatus !== 'online' && ' · uploads open now but are only saved when the server is online'}
+        <p className="hint">
+          Guitar Pro (.gp3–.gp, .gpx) or MusicXML with tab, up to {MAX_FILE_BYTES / 1024 / 1024} MB
+          {serverStatus !== 'online' && backendConfigured && '. Uploads open now and are saved once the server is back.'}
         </p>
+        {busy && (
+          <p className="busy" role="status">
+            {busy}
+          </p>
+        )}
 
-        <h3>Included songs</h3>
+        <h3>Included</h3>
         {bundledError && <p className="error">{bundledError}</p>}
-        <div className="cards">
+        <ul className="songs">
           {bundled.map((b) => (
-            <article key={b.slug} className="card">
-              <div className="card-body">
+            <li key={b.slug} className="song">
+              <div className="song-main">
                 <h4>{b.title}</h4>
-                <p className="muted small">
-                  {b.composer} · {b.level}
+                <p className="song-meta">
+                  <span className="level">{b.level.split(' · ')[0]}</span>
+                  {capitalize([...b.level.split(' · ').slice(1), b.composer].join(' · '))}
                 </p>
-                <ProgressLine p={progress[b.slug]} />
                 <p className="credit">{b.credit}</p>
               </div>
-              <div className="card-actions">
+              <ProgressLine p={progress[b.slug]} />
+              <div className="song-actions">
                 <button className="btn primary" disabled={!!busy} onClick={() => onOpenBundled(b, 'webcam')}>
                   Practice
                 </button>
@@ -151,49 +170,53 @@ export function Home({ serverStatus, shapes, busy, onOpenBundled, onOpenMine, on
                   Try in demo
                 </button>
               </div>
-            </article>
+            </li>
           ))}
-        </div>
+        </ul>
 
-        <h3>My songs</h3>
+        <h3>Yours</h3>
         {!backendConfigured ? (
-          <p className="muted">Saving songs needs the backend (set VITE_API_URL). Uploads and pasted tabs still open for this session.</p>
+          <p className="empty">Saving isn't available here. Uploaded and pasted tabs open, but aren't kept after you leave.</p>
         ) : serverStatus === 'online' ? (
           <>
             {mineError && <p className="error">{mineError}</p>}
-            {mine && mine.length === 0 && <p className="muted">Nothing here yet. Upload a file or paste a tab.</p>}
-            <div className="cards">
+            {mine && mine.length === 0 && (
+              <p className="empty">Nothing saved yet. Upload a file or paste a tab and it stays here, with your practice history.</p>
+            )}
+            <ul className="songs">
               {mine?.map((m) => (
-                <article key={m.id} className="card">
-                  <div className="card-body">
+                <li key={m.id} className="song">
+                  <div className="song-main">
                     <h4>{m.title}</h4>
-                    <p className="muted small">
-                      {m.artist ? `${m.artist} · ` : ''}
-                      {m.format === 'alphatex' ? 'pasted tab' : m.format.toUpperCase()} · {new Date(m.createdAt).toLocaleDateString()}
+                    <p className="song-meta">
+                      <span className="level">{m.format === 'alphatex' ? 'Pasted tab' : m.format === 'gp' ? 'Guitar Pro' : 'MusicXML'}</span>
+                      {m.artist ? `${m.artist} · ` : ''}added {new Date(m.createdAt).toLocaleDateString()}
                     </p>
-                    <ProgressLine p={progress[m.id]} />
                   </div>
-                  <div className="card-actions">
+                  <ProgressLine p={progress[m.id]} />
+                  <div className="song-actions">
                     <button className="btn primary" disabled={!!busy} onClick={() => onOpenMine(m, 'webcam')}>
                       Practice
                     </button>
                     <button className="btn ghost" disabled={!!busy} onClick={() => onOpenMine(m, 'demo')}>
                       Try in demo
                     </button>
-                    <button className="btn ghost danger" onClick={() => remove(m.id)}>
+                    <button className="btn ghost danger" onClick={() => remove(m.id)} aria-label={`Delete ${m.title}`}>
                       Delete
                     </button>
                   </div>
-                </article>
+                </li>
               ))}
-            </div>
+            </ul>
           </>
         ) : (
-          <p className="muted">{serverStatus === 'offline' ? 'The server is unreachable right now, so saved songs are unavailable.' : 'Waiting for the server…'}</p>
+          <p className="empty">
+            {serverStatus === 'offline' ? "Can't reach the server, so saved songs aren't available right now." : 'Loading your songs…'}
+          </p>
         )}
       </section>
 
-      <footer className="site-footer muted small">
+      <footer className="site-footer">
         15-114 Capstone · Tabs rendered with alphaTab · Hand tracking by MediaPipe · Chord shapes from chords-db (MIT).
         Video never leaves your browser.
       </footer>
@@ -211,49 +234,22 @@ export function Home({ serverStatus, shapes, busy, onOpenBundled, onOpenMine, on
   );
 }
 
+const capitalize = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+
 function ProgressLine({ p }: { p?: Progress }) {
-  if (!p || p.sessions === 0) return null;
+  if (!p || p.sessions === 0) return <span className="song-progress" />;
   const mins = Math.round(p.totalSeconds / 60);
   return (
-    <p className="progress small">
-      <span className="bar">
+    <p className="song-progress">
+      <span className="bar" aria-hidden>
         <span style={{ width: `${Math.round(p.bestPct)}%` }} />
       </span>
-      {p.sessions} session{p.sessions === 1 ? '' : 's'} · {mins} min · best {Math.round(p.bestPct)}%
+      <span>
+        <strong>Best {Math.round(p.bestPct)}%</strong>
+        <br />
+        {p.sessions} session{p.sessions === 1 ? '' : 's'} · {mins} min
+      </span>
     </p>
-  );
-}
-
-function FingerLegend() {
-  return (
-    <svg className="hero-art" viewBox="0 0 320 180" aria-hidden>
-      <polygon points="10,60 310,40 310,150 10,128" fill="#4a2e17" />
-      {[0, 1, 2, 3, 4, 5].map((s) => (
-        <line key={s} x1={10} y1={66 + s * 11.6} x2={310} y2={48 + s * 18.8} stroke={s < 2 ? '#e5e5e5' : '#d4b483'} strokeWidth={0.8 + s * 0.35} />
-      ))}
-      {[70, 125, 175, 220, 260, 296].map((x) => (
-        <line key={x} x1={x} y1={60 - (x - 10) / 15} x2={x} y2={128 + (x - 10) / 13.6} stroke="#cfcfcf" strokeWidth={2} />
-      ))}
-      <line x1={10} y1={58} x2={10} y2={130} stroke="#f2ead8" strokeWidth={5} />
-      <line x1={150} y1={10} x2={100} y2={83} stroke="#3b82f6" strokeWidth={2} opacity={0.8} />
-      <line x1={175} y1={6} x2={152} y2={106} stroke="#22c55e" strokeWidth={2} opacity={0.8} />
-      <line x1={205} y1={12} x2={152} y2={125} stroke="#f97316" strokeWidth={2} opacity={0.8} />
-      <circle cx={150} cy={10} r={5} fill="#3b82f6" />
-      <circle cx={175} cy={6} r={5} fill="#22c55e" />
-      <circle cx={205} cy={12} r={5} fill="#f97316" />
-      {[
-        [100, 83, '#3b82f6', '1'],
-        [152, 106, '#22c55e', '2'],
-        [152, 125, '#f97316', '3'],
-      ].map(([x, y, c, l]) => (
-        <g key={l as string}>
-          <circle cx={x as number} cy={y as number} r={9} fill={c as string} stroke="#000" strokeOpacity={0.5} strokeWidth={2} />
-          <text x={x as number} y={(y as number) + 4} textAnchor="middle" fontSize={11} fontWeight={700} fill="#fff">
-            {l}
-          </text>
-        </g>
-      ))}
-    </svg>
   );
 }
 
@@ -263,7 +259,7 @@ function PasteDialog({ onClose, onSubmit }: { onClose: () => void; onSubmit: (te
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal wide" role="dialog" aria-modal="true" aria-labelledby="paste-title" onClick={(e) => e.stopPropagation()}>
-        <h2 id="paste-title">Paste an ASCII tab</h2>
+        <h2 id="paste-title">Paste a tab</h2>
         <p className="muted small">
           Six lines per system, high e on top (e|--0--3--|). Multi-digit frets and x (muted) work; techniques like h p / ~ are
           ignored. ASCII tabs have no rhythm, so they play in step mode with even beats.

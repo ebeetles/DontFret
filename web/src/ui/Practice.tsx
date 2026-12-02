@@ -783,9 +783,10 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
         </button>
         <div className="practice-title">
           <h1>{song.title}</h1>
-          <span className="muted small">
-            {source === 'demo' ? 'Demo' : 'Webcam'} · chords: {shapes.source === 'bundled' ? `built-in set (${shapes.count})` : `${shapes.count} shapes`}
-          </span>
+          <p>
+            {source === 'demo' ? 'Demo' : 'Webcam'} ·{' '}
+            {shapes.source === 'bundled' ? `built-in set of ${shapes.count} chord shapes` : `${shapes.count.toLocaleString()} chord shapes`}
+          </p>
         </div>
         {song.tracks.length > 1 && (
           <label className="field inline">
@@ -885,13 +886,13 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
           {phase === 'play' && (
             <div className="stage-status">
               {current?.chordName && <span className="pill chord">{current.chordName}</span>}
-              {current && <span className="pill">p{current.position ?? '–'}</span>}
+              {current?.position != null && <span className="pill position">Position {current.position}</span>}
               {trackState === 'lost' && (
                 <span className="pill warn">Lost the fretboard: bring the guitar back to where it was, or press C to recalibrate.</span>
               )}
               {trackerMsg && <span className="pill warn">{trackerMsg}</span>}
               {advance === 'sound' && mode === 'step' && mic.status === 'on' && listenLabel && (
-                <span className="pill listen">🎤 Play {listenLabel}</span>
+                <span className="pill listen">Listening for {listenLabel}</span>
               )}
               {mic.status === 'starting' && <span className="pill info">Starting the microphone…</span>}
               {mic.status === 'error' && <span className="pill warn">{mic.message}</span>}
@@ -952,16 +953,17 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
           </div>
         )}
 
-        <div className="row">
-          <button className="btn ghost" onClick={() => setLoopPoint('a')} title="Set loop start ([)">
-            A{loop ? ` ${loop.a + 1}` : ''}
+        <div className="row" role="group" aria-label="Loop">
+          <span className="group-label">Loop</span>
+          <button className="btn" onClick={() => setLoopPoint('a')} title="Loop from the current beat ([)">
+            Start{loop ? ` ${loop.a + 1}` : ''}
           </button>
-          <button className="btn ghost" onClick={() => setLoopPoint('b')} title="Set loop end (])">
-            B{loop?.b !== null && loop?.b !== undefined ? ` ${loop.b + 1}` : ''}
+          <button className="btn" onClick={() => setLoopPoint('b')} title="Loop up to the current beat (])">
+            End{loop?.b !== null && loop?.b !== undefined ? ` ${loop.b + 1}` : ''}
           </button>
           {loop && (
-            <button className="btn ghost" onClick={() => setLoop(null)} title="Clear loop (\)">
-              ✕ loop
+            <button className="btn ghost" onClick={() => setLoop(null)} title="Stop looping (\)">
+              Clear
             </button>
           )}
         </div>
@@ -986,8 +988,8 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
               Move guitar
             </label>
           )}
-          <button className="btn ghost" onClick={recalibrate} disabled={phase !== 'play'}>
-            Recalibrate (C)
+          <button className="btn" onClick={recalibrate} disabled={phase !== 'play'} title="Mark the fretboard corners again (C)">
+            Recalibrate
           </button>
         </div>
       </footer>

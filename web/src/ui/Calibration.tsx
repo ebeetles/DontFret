@@ -182,7 +182,7 @@ export function Calibration({ width, height, mirror, preset, initialTaps, onPres
               </select>
             </label>
             <div className="row">
-              <button className="btn" disabled={!H} onClick={() => onSave({ taps: taps as Cal['taps'], preset, mirror })}>
+              <button className="btn primary" disabled={!H} onClick={() => onSave({ taps: taps as Cal['taps'], preset, mirror })}>
                 Looks right
               </button>
               <button className="btn ghost" onClick={() => setTaps([])}>
