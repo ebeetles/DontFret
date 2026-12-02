@@ -65,6 +65,16 @@ npm run seed -w server
 npm run lint && npm run typecheck && npm test && npm run build
 ```
 
+### Files for testing uploads
+
+`samples/` has upload test files, so you don't need Guitar Pro: each bundled song as a Guitar Pro 7
+`.gp` file plus a MusicXML file, all of which should open, and two files that should be refused
+with a message (`reject-*`). To regenerate them:
+
+```bash
+npm run samples -w web
+```
+
 ### Deploy
 
 1. **Neon**: create a project and copy the connection string.
