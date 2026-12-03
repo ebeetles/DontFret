@@ -10,3 +10,4 @@ coverage/
 web/public/alphatab/
 server/.pgdata/
 .claude/
+.neon
