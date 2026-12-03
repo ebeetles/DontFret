@@ -172,16 +172,17 @@ export class SimulatedHand {
     });
   }
 
-  /** `beatKey` identifies the shape being reached for (targets move with the guitar, so not their pixels). */
-  update(targets: Map<Finger, Pt>, now: number, dtMs: number, beatKey: string | number): Map<Finger, Pt> {
+  /** `beatKey` identifies the shape being reached for (targets move with the guitar, so not their pixels).
+   *  `beatMs` is how long that beat lasts: the hand reads and moves faster on short notes. */
+  update(targets: Map<Finger, Pt>, now: number, dtMs: number, beatKey: string | number, beatMs = 1500): Map<Finger, Pt> {
     const key = `${beatKey}:${[...targets.keys()].join(',')}`;
     if (key !== this.lastTargetsKey) {
       this.lastTargetsKey = key;
       this.moveStartedAt = now;
     }
     // Pause briefly before moving, like a player reading the next shape.
-    const moving = now - this.moveStartedAt > 450;
-    const k = 1 - Math.exp(-dtMs / 140);
+    const moving = now - this.moveStartedAt > Math.min(450, beatMs * 0.2);
+    const k = 1 - Math.exp(-dtMs / Math.min(140, beatMs * 0.15));
     for (const f of [1, 2, 3, 4] as Finger[]) {
       const goal = (moving && targets.get(f)) || this.rest.get(f);
       if (!goal) continue;

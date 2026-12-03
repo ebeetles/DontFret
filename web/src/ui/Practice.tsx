@@ -657,6 +657,9 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
       const lost = f.follow && status === 'lost';
 
       const songBeats = song.song.beats;
+      // How long beat i lasts at the song's tempo and the current speed.
+      const beatMs = (i: number) =>
+        (((songBeats[i]?.durationTicks ?? 960) / 960) * (60_000 / (song.score.tempo || 120))) / (f.speed / 100);
       // In play-along the lines lead to the NEXT beat and brighten as it approaches.
       const targetIdx = f.mode === 'play' ? Math.min(f.index + 1, songBeats.length - 1) : f.index;
       const shownIdx = f.index;
@@ -675,7 +678,7 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
         } else if (model.dots.length === 0) {
           sim.setRest(applyHomography(Hd, { x: fretX(2), y: 0 }), targetModel.dotRadius * 2.2);
         }
-        tips = sim.update(targetModel.targets, now, dt, targetIdx);
+        tips = sim.update(targetModel.targets, now, dt, targetIdx, beatMs(targetIdx));
         lastHandAt = now;
       } else if (hands.length) {
         const screenHands = hands.map((hand) => hand.map((p) => ({ x: (f.mirror ? 1 - p.x : p.x) * w, y: p.y * h })));
@@ -716,9 +719,7 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
 
       let intensity = 1;
       if (f.mode === 'play' && f.playing) {
-        const b = songBeats[shownIdx];
-        const ms = ((b?.durationTicks ?? 960) / 960) * (60_000 / (song.score.tempo || 120)) / (f.speed / 100);
-        intensity = Math.min(1, Math.max(0, (now - beatStartedAt.current) / Math.max(120, ms)));
+        intensity = Math.min(1, Math.max(0, (now - beatStartedAt.current) / Math.max(120, beatMs(shownIdx))));
       }
 
       if (targetIdx === shownIdx) {
@@ -733,10 +734,10 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
       const listener = listenerRef.current;
       const simAudio = simAudioRef.current;
       if (listener && simAudio) {
-        // Demo: the room "sounds" in real time; the simulated hand strums once its fingers are down.
-        const need = targetModel.targets.size;
+        // Demo: the room "sounds" in real time; the simulated hand strums each beat in rhythm,
+        // a little early so the listener hears it about when the beat ends.
         const shownFor = now - beatStartedAt.current;
-        if (f.mode === 'step' && pluckedBeat !== targetIdx && ((need > 0 && arrived.size === need && shownFor > MIN_BEAT_MS) || (need === 0 && shownFor > 700))) {
+        if (f.mode === 'step' && pluckedBeat !== targetIdx && shownFor >= 0.85 * beatMs(targetIdx)) {
           const e = expectationFor(songBeats[targetIdx], song.song.tuning);
           if (e) simAudio.play(e.midis);
           pluckedBeat = targetIdx;
@@ -760,7 +761,12 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
       if (f.mode === 'step' && f.advance === 'fingers' && handOk && !lost) {
         const shownFor = now - beatStartedAt.current;
         const need = targetModel.targets.size;
-        if ((need > 0 && arrived.size === need && shownFor > MIN_BEAT_MS) || (need === 0 && shownFor > 1100)) {
+        // The simulated hand plays in rhythm (each beat lasts its written length); a real hand
+        // advances once its fingers are down.
+        const done = f.synthetic
+          ? shownFor >= beatMs(shownIdx)
+          : (need > 0 && arrived.size === need && shownFor > MIN_BEAT_MS) || (need === 0 && shownFor > 1100);
+        if (done) {
           beatStartedAt.current = now; // guard against double-advance before React re-renders
           f.next();
         }
