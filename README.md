@@ -1,6 +1,37 @@
 # Don't Fret
 
-<!-- Project write-up goes here (written by the author, per SPEC §9b). -->
+<!-- Everything above the line is yours to write (SPEC §9b). Replace each TODO; delete these comments. -->
+
+**Live:** https://dont-fret-bu8t.vercel.app · **API:** https://dont-fret-api.onrender.com/api/health · **Video:** TODO
+
+## What it does
+
+Don't Fret is a guitar assistance tool aimed for new players as well as more advanced players to help them learn the instrument. Users are able to follow along to tabs of their choosing, and either play along with different speeds or go step by step when first learning. Dots will appear on their fretboard along with which finger to use, and there will be a line stretching from the dot to the finger so it's very clear for the user where the next note(s) are to play and how to get there.
+
+## How to use it
+
+Simply choose a tab or upload a tab to begin. Calibrate your fretboard using the button on the bottom right and follow instructions to lock in fretboard positioning. Start playing, follow the lines until your fingers are on the correct fret.
+
+## Features I'm most proud of
+
+The full working tab simulator feature makes the UX very nice in my opinion, as well as the main feature of connecting the lines makes it a lot easier to find the right fret rather than just highlighting the fret with dots.
+
+## The part I Edited
+
+I fixed a bug in arrival.ts where a missing fingertip counts the same as a finger that moved away, so the timer resets, meaning sometimes mediapipe will lose track of your finger for a single frame and it will reset and doesn't count your finger as on the correct fret. All we have to do instead is short circuit and return not arrived before resetting the timer if the fingertip is missing (often for only a split second due to mediapipe)
+
+## How secrets are handled
+
+Secrets are kept in a .env file thats gitignored
+
+## How I used AI
+
+I used Claude chat and Claude code, I had a mix of using the desktop app as well as the CLI. Claude Code generated most of the code, and claude chat helped brainstorm as well as draft the spec doc.
+
+## Running it locally
+
+See the setup notes at the bottom.
+
 
 ---
 
