@@ -57,6 +57,7 @@ type Props = {
 };
 
 export function Practice({ song, source, shapes, serverOnline, onExit, onSongChange }: Props) {
+  const { id: songId, kind: songKind } = song;
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -157,13 +158,18 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
     (async () => {
       let clipCal: Cal | null = null;
       let strums: number[] | null = null;
+      let otherSong = false; // there is a clip, but of a different song
       try {
         const [calRes, clipRes] = await Promise.all([fetch('/demo/calibration.json'), fetch('/demo/demo.mp4', { method: 'HEAD' })]);
         const isVideo = clipRes.ok && (clipRes.headers.get('content-type') ?? '').startsWith('video/');
         if (calRes.ok && isVideo) {
           const raw: unknown = await calRes.json().catch(() => null);
-          clipCal = parseCalibration(raw);
-          strums = parseStrums(raw);
+          // The clip shows one song being played; every other song gets the simulated hand.
+          const clipSong = (raw as { song?: unknown } | null)?.song;
+          if (clipSong === undefined || (songKind === 'bundled' && clipSong === songId)) {
+            clipCal = parseCalibration(raw);
+            strums = parseStrums(raw);
+          } else otherSong = true;
         }
       } catch {
         clipCal = null;
@@ -195,14 +201,18 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
         setVideoSize({ w: SYNTH_W, h: SYNTH_H });
         setCal(SYNTHETIC_CALIBRATION);
         setPreset(SYNTHETIC_CALIBRATION.preset);
-        setNotice('Simulated guitar and hand: the recorded demo clip has not been added yet.');
+        setNotice(
+          otherSong
+            ? 'Simulated guitar and hand: the recorded demo clip is of a different song.'
+            : 'Simulated guitar and hand: the recorded demo clip has not been added yet.',
+        );
       }
       setPhase('play');
     })();
     return () => {
       cancelled = true;
     };
-  }, [source]);
+  }, [source, songId, songKind]);
 
   // Hand tracking for real video (webcam or demo clip).
   const trackerRef = useRef<HandTracker | null>(null);

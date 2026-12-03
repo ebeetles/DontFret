@@ -102,7 +102,10 @@ export function Home({ serverStatus, shapes, busy, onOpenBundled, onOpenMine, on
               Pick a song
             </a>
           </div>
-          <p className="hint">No guitar handy? The demo runs on a simulated guitar and hand.</p>
+          <p className="hint">
+            No guitar handy? The demo is a recorded run-through of Open Chord Workout. On other songs, Try in demo uses a
+            simulated guitar and hand.
+          </p>
         </div>
         <HeroFretboard />
       </section>
