@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type * as alphaTab from '@coderline/alphatab';
 import type { Finger, Pt } from '../core/types';
-import { fretboardLines, fretX, homographyFromTaps, makeGeometry, neckQuad, type GuitarPreset } from '../core/fretboard';
+import { fretboardLines, fretX, homographyFromTaps, makeGeometry, MAX_FRET, neckQuad, type GuitarPreset } from '../core/fretboard';
 import { applyHomography, multiplyMat3, type Mat3 } from '../core/homography';
 import { buildOverlay, type OverlayModel } from '../core/overlayModel';
 import { hasArrived, newArrivalState, toleranceFromFretWidth, type ArrivalState } from '../core/arrival';
@@ -679,7 +679,7 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
         lastHandAt = now;
       } else if (hands.length) {
         const screenHands = hands.map((hand) => hand.map((p) => ({ x: (f.mirror ? 1 - p.x : p.x) * w, y: p.y * h })));
-        const quad = neckQuad(f.geometry, -0.06, fretX(15), 1.8).map((p) => applyHomography(Hd, p));
+        const quad = neckQuad(f.geometry, -0.06, fretX(MAX_FRET), 1.8).map((p) => applyHomography(Hd, p));
         const which = selectFrettingHand(screenHands, quad);
         if (which >= 0) {
           lastHandAt = now;
@@ -712,7 +712,7 @@ export function Practice({ song, source, shapes, serverOnline, onExit, onSongCha
 
       // While the fretboard is lost the overlay stays at its last pose, dimmed, and nothing auto-advances.
       ctx.globalAlpha = lost ? 0.35 : 1;
-      if (f.showGrid) drawGrid(ctx, fretboardLines(f.geometry, Hd, 15));
+      if (f.showGrid) drawGrid(ctx, fretboardLines(f.geometry, Hd, MAX_FRET));
 
       let intensity = 1;
       if (f.mode === 'play' && f.playing) {

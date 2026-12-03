@@ -4,21 +4,22 @@
 // fingertips glide toward their targets. Graders can watch the lines → arrival → auto-advance
 // loop without a guitar or a webcam.
 import type { Finger, Pt } from '../core/types';
-import { fretX, homographyFromTaps, INLAY_FRETS, inlayPoint, makeGeometry, neckQuad, stringY, widthAt } from '../core/fretboard';
+import { fretX, homographyFromTaps, INLAY_FRETS, inlayPoint, makeGeometry, MAX_FRET, neckQuad, stringY, widthAt } from '../core/fretboard';
 import { applyHomography, scaleHomography } from '../core/homography';
 import type { Calibration } from '../app/calibrationStore';
 
 export const SYNTH_W = 1280;
 export const SYNTH_H = 720;
 
-/** A fretboard seen from a slightly raised, angled camera (normalized coords). */
+/** A fretboard seen from a slightly raised, angled camera (normalized coords), framed so the
+ *  whole neck up to MAX_FRET is in view. */
 export const SYNTHETIC_CALIBRATION: Calibration = {
   preset: 'acoustic',
   taps: [
-    { x: 0.06, y: 0.64 },
-    { x: 0.075, y: 0.4 },
-    { x: 0.93, y: 0.7 },
-    { x: 0.915, y: 0.33 },
+    { x: 0.07, y: 0.635 },
+    { x: 0.08, y: 0.405 },
+    { x: 0.62, y: 0.69 },
+    { x: 0.61, y: 0.335 },
   ],
   mirror: false,
 };
@@ -42,10 +43,10 @@ export function renderSyntheticFretboard(cal: Calibration = SYNTHETIC_CALIBRATIO
   };
   // Headstock and neck.
   poly(neckQuad(g, -0.09, 0, 1.15), '#3b2614');
-  poly(neckQuad(g, 0, fretX(19), 1), '#4a2e17');
+  poly(neckQuad(g, 0, fretX(MAX_FRET), 1), '#4a2e17');
 
   // Frets.
-  for (let n = 1; n <= 19; n++) {
+  for (let n = 1; n <= MAX_FRET; n++) {
     const x = fretX(n);
     const w = widthAt(g, x) / 2;
     const a = P({ x, y: -w });
@@ -90,7 +91,7 @@ export function renderSyntheticFretboard(cal: Calibration = SYNTHETIC_CALIBRATIO
   for (let s = 1; s <= 6; s++) {
     const a = P({ x: -0.09, y: stringY(g, s, 0) * 0.85 });
     const m = P({ x: 0, y: stringY(g, s, 0) });
-    const b = P({ x: fretX(19), y: stringY(g, s, fretX(19)) });
+    const b = P({ x: fretX(MAX_FRET), y: stringY(g, s, fretX(MAX_FRET)) });
     ctx.strokeStyle = s <= 2 ? '#e6e6e6' : '#d4b483';
     ctx.lineWidth = 1 + s * 0.45;
     ctx.beginPath();

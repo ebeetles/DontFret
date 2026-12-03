@@ -118,7 +118,10 @@ export function fretboardLines(g: FretboardGeometry, H: Mat3, maxFret = 12): Seg
 }
 
 /** Inlay positions (single dots) used to sanity-check a calibration by eye. */
-export const INLAY_FRETS = [3, 5, 7, 9, 12, 15, 17];
+/** Highest fret drawn or tracked: a 22-fret neck, so solos up the neck stay on screen. */
+export const MAX_FRET = 22;
+
+export const INLAY_FRETS = [3, 5, 7, 9, 12, 15, 17, 19, 21];
 
 export function inlayPoint(fret: number): Pt {
   return { x: (fretX(fret - 1) + fretX(fret)) / 2, y: 0 };
