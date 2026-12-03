@@ -2,7 +2,7 @@
 
 <!-- Everything above the line is yours to write (SPEC §9b). Replace each TODO; delete these comments. -->
 
-**Live:** https://dont-fret-bu8t.vercel.app · **API:** https://dont-fret-api.onrender.com/api/health · **Video:** TODO
+**Live:** https://dont-fret-bu8t.vercel.app · **API:** https://dont-fret-api.onrender.com/api/health · **Video:** https://youtu.be/ryPMayuflFw
 
 ## What it does
 
