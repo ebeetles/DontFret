@@ -78,6 +78,12 @@ describe('arrival', () => {
     expect(hasArrived({ x: 66, y: 103 }, zone, 10, 200, 210, s)).toBe(true);
     expect(hasArrived({ x: 45, y: 100 }, zone, 10, 200, 300, newArrivalState())).toBe(false);
   });
+  it('a dropped tracking frame does not reset the timer', () => {
+    const s = newArrivalState();
+    hasArrived({ x: 100, y: 100 }, target, 10, 200, 0, s);
+    hasArrived(null, target, 10, 200, 100, s);
+    expect(hasArrived({ x: 100, y: 100 }, target, 10, 200, 210, s)).toBe(true);
+  });
   it('tolerance scales with fret width', () => {
     expect(toleranceFromFretWidth(80)).toBeGreaterThan(toleranceFromFretWidth(30));
   });

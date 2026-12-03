@@ -31,7 +31,8 @@ export function hasArrived(
   state: ArrivalState,
 ): boolean {
   const [a, b] = Array.isArray(target) ? target : [target as Pt, target as Pt];
-  const inside = !!fingertip && distToSegment(fingertip, a, b) <= tolPx;
+  if (!fingertip) return false;
+  const inside = distToSegment(fingertip, a, b) <= tolPx;
   if (!inside) {
     state.enteredAt = null;
     return false;
