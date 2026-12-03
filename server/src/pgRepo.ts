@@ -28,8 +28,8 @@ export function createPool(connectionString: string): pg.Pool {
     connectionString,
     max: 5,
     idleTimeoutMillis: 30_000,
-    // Neon requires TLS; local Postgres usually doesn't.
-    ssl: /localhost|127\.0\.0\.1/.test(connectionString) ? undefined : { rejectUnauthorized: false },
+    // Neon requires TLS (with a publicly trusted certificate, so verify it); local Postgres usually doesn't.
+    ssl: /localhost|127\.0\.0\.1/.test(connectionString) ? undefined : { rejectUnauthorized: true },
   });
 }
 

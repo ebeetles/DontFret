@@ -102,7 +102,8 @@ npm run samples -w web
 
 ### Deploy
 
-1. **Neon**: create a project and copy the connection string.
+1. **Neon**: create a project and copy the connection string. Change its `sslmode=require` to
+   `sslmode=verify-full` (same behaviour today, without pg's deprecation warning in the logs).
 2. **Render**: New → Blueprint → this repo (uses `render.yaml`). Set `DATABASE_URL` and
    `ALLOWED_ORIGIN` (the Vercel URL, comma-separated if several). Then run the seed once from your
    machine with the same `DATABASE_URL`: `npm run seed -w server`.
